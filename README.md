@@ -46,7 +46,7 @@ The APK is written to `app/build/outputs/apk/debug/`. Release builds use your lo
 
 ## Contribute
 
-Issues and pull requests are welcome. For larger changes, please open an issue first. Keep each pull request to one change, and include a screenshot or recording for anything visual. Please don't attach private photos.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch and pull request steps. For larger changes, please open an issue first. Keep each pull request to one change, and include a screenshot or recording for anything visual. Please don't attach private photos.
 
 Pixiee is written in Kotlin with Jetpack Compose. The code is in `app/src/main/java/me/meraz/pixiee`.
 
