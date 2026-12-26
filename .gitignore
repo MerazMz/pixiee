@@ -1,0 +1,30 @@
+# Local machine
+*.iml
+.idea/
+.DS_Store
+local.properties
+
+# Gradle / Kotlin
+.gradle/
+.kotlin/
+build/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Android Studio
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+
+# Signing (never commit keystores or secrets)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
