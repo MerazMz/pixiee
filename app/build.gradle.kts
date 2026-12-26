@@ -1,18 +1,38 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
 
+// Release signing lives in an untracked keystore.properties. Without it,
+// contributors get a release build signed with their local debug key.
+val signingFile = rootProject.file("keystore.properties")
+val signing = Properties().apply {
+    if (signingFile.exists()) signingFile.inputStream().use { load(it) }
+}
+
 android {
-    namespace = "me.meraz.vellum"
+    namespace = "me.meraz.pixiee"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "me.meraz.vellum"
+        applicationId = "me.meraz.pixiee"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (signingFile.exists()) {
+            create("release") {
+                storeFile = file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -23,7 +43,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -52,6 +72,8 @@ dependencies {
     implementation(libs.compose.animation)
     implementation(libs.compose.material3)
     implementation(libs.androidx.core.ktx)
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+    implementation("com.google.crypto.tink:tink-android:1.18.0")
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

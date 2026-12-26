@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "vellum"
+rootProject.name = "pixiee"
 include(":app")
