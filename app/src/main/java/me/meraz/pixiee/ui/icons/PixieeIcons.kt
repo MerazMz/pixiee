@@ -469,4 +469,150 @@ object PixieeIcons {
             }
         }.build()
     }
+
+    val Play: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Play",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(8f, 5.5f)
+                lineTo(19f, 12f)
+                lineTo(8f, 18.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val Pause: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Pause",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(7f, 5f)
+                lineTo(10.5f, 5f)
+                lineTo(10.5f, 19f)
+                lineTo(7f, 19f)
+                close()
+                moveTo(13.5f, 5f)
+                lineTo(17f, 5f)
+                lineTo(17f, 19f)
+                lineTo(13.5f, 19f)
+                close()
+            }
+        }.build()
+    }
+
+    val SeekBack: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SeekBack",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 6f)
+                lineTo(5f, 12f)
+                lineTo(11f, 18f)
+                moveTo(18f, 6f)
+                lineTo(12f, 12f)
+                lineTo(18f, 18f)
+            }
+        }.build()
+    }
+
+    val SeekForward: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SeekForward",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 6f)
+                lineTo(12f, 12f)
+                lineTo(6f, 18f)
+                moveTo(13f, 6f)
+                lineTo(19f, 12f)
+                lineTo(13f, 18f)
+            }
+        }.build()
+    }
+
+    val VolumeOn: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeOn",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 9.5f)
+                lineTo(8f, 9.5f)
+                lineTo(13f, 5.5f)
+                lineTo(13f, 18.5f)
+                lineTo(8f, 14.5f)
+                lineTo(4f, 14.5f)
+                close()
+                moveTo(16.5f, 8.5f)
+                arcTo(4.5f, 4.5f, 0f, false, true, 16.5f, 15.5f)
+                moveTo(19f, 6f)
+                arcTo(8f, 8f, 0f, false, true, 19f, 18f)
+            }
+        }.build()
+    }
+
+    val VolumeOff: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeOff",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 9.5f)
+                lineTo(8f, 9.5f)
+                lineTo(13f, 5.5f)
+                lineTo(13f, 18.5f)
+                lineTo(8f, 14.5f)
+                lineTo(4f, 14.5f)
+                close()
+                moveTo(16.5f, 9.5f)
+                lineTo(21f, 14.5f)
+                moveTo(21f, 9.5f)
+                lineTo(16.5f, 14.5f)
+            }
+        }.build()
+    }
 }

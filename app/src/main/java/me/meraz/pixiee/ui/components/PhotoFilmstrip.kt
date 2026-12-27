@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -37,6 +38,7 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.launch
 import me.meraz.pixiee.data.PhotoItem
 import me.meraz.pixiee.data.PhotoRotations
+import me.meraz.pixiee.ui.icons.PixieeIcons
 import me.meraz.pixiee.ui.theme.PixieeColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -87,19 +89,36 @@ fun PhotoFilmstrip(photos: List<PhotoItem>, pager: PagerState, enabled: Boolean)
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = request,
-                        contentDescription = "Show ${photo.displayName}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(30.dp, 38.dp).graphicsLayer {
-                            val distance = abs(index - pager.currentPage - pager.currentPageOffsetFraction)
-                            val t = 1f - distance.coerceAtMost(1f)
-                            val focus = t * t * (3f - 2f * t)
-                            scaleX = 1f + 0.22f * focus
-                            scaleY = 1f + 0.28f * focus
-                            alpha = 0.78f + 0.22f * focus
-                        }.clip(RoundedCornerShape(4.dp)).background(PixieeColors.SurfaceElevated)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp, 38.dp)
+                            .graphicsLayer {
+                                val distance = abs(index - pager.currentPage - pager.currentPageOffsetFraction)
+                                val t = 1f - distance.coerceAtMost(1f)
+                                val focus = t * t * (3f - 2f * t)
+                                scaleX = 1f + 0.22f * focus
+                                scaleY = 1f + 0.28f * focus
+                                alpha = 0.78f + 0.22f * focus
+                            }
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(PixieeColors.SurfaceElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = request,
+                            contentDescription = "Show ${photo.displayName}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize()
+                        )
+                        if (photo.isVideo) {
+                            Icon(
+                                imageVector = PixieeIcons.Play,
+                                contentDescription = null,
+                                tint = PixieeColors.PureWhite.copy(alpha = 0.9f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -162,11 +162,11 @@ fun AlbumsScreen(
     onToggleAlbumEssential: (Long) -> Unit,
     onModalVisibleChange: (Boolean) -> Unit,
     getAlbumPhotos: (Long) -> List<PhotoItem>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    gridState: LazyGridState = rememberLazyGridState()
 ) {
     val pixieeHaptics = rememberPixieeHaptics()
     val density = LocalDensity.current
-    val gridState = rememberLazyGridState()
 
     val tileBounds = remember { mutableStateMapOf<Long, Rect>() }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
+import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -73,7 +74,8 @@ data class ViewerSession(
     val justRestoredId: Long? = null,
     val restoreNonce: Int = 0,
     val lock: ViewerLock = ViewerLock.None,
-    val sessionEnded: Boolean = false
+    val sessionEnded: Boolean = false,
+    val originBounds: Rect? = null
 )
 
 data class UndoBannerState(
@@ -732,7 +734,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 dateTakenMs = if (it.dateTakenMs > 0) it.dateTakenMs else it.dateAddedSec * 1000,
                 width = it.width,
                 height = it.height,
-                sizeBytes = it.sizeBytes
+                sizeBytes = it.sizeBytes,
+                isVideo = it.isVideo
             )
         }
         val pendingIds = pending.keys
@@ -836,14 +839,15 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         _searchQuery.value = q
     }
 
-    fun openViewer(items: List<PhotoItem>, index: Int, title: String) {
+    fun openViewer(items: List<PhotoItem>, index: Int, title: String, originBounds: Rect? = null) {
         if (items.isEmpty()) return
         val album = _selectedAlbumId.value
         if (album != null && items.any { it.bucketId != album }) return
         _viewerSession.value = ViewerSession(
             title = title,
             initialIndex = index.coerceIn(0, items.lastIndex),
-            items = items
+            items = items,
+            originBounds = originBounds
         )
     }
 
@@ -881,9 +885,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
         _pendingTrash.value = _pendingTrash.value + (item.id to item)
         _pendingCommitIds.value = _pendingCommitIds.value + item.id
-        val nextStack = _undoStack.value + item
-        _undoStack.value = nextStack
-        _undoBanner.value = UndoBannerState(item = item, stackSize = nextStack.size)
+        commitPendingTrashIfNeeded()
     }
 
     fun undoLastTrash() {
@@ -891,14 +893,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         restorePendingItems(setOf(item.id), animateEntrance = true)
     }
 
-    /** Batch-trash selected photos straight into the undo queue. */
+    /** Batch-trash selected items directly to Trash without showing the undo banner. */
     fun trashItems(targets: List<PhotoItem>) {
         if (targets.isEmpty()) return
         _pendingTrash.value = _pendingTrash.value + targets.associate { it.id to it }
         _pendingCommitIds.value = _pendingCommitIds.value + targets.map { it.id }.toSet()
-        val nextStack = _undoStack.value + targets
-        _undoStack.value = nextStack
-        _undoBanner.value = UndoBannerState(item = targets.last(), stackSize = nextStack.size)
+        commitPendingTrashIfNeeded()
     }
 
     fun swipeDownRestore() {
