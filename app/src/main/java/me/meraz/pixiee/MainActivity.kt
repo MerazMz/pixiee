@@ -23,19 +23,29 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseInSine
+import androidx.compose.animation.core.EaseOutSine
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -46,15 +56,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.meraz.pixiee.data.PhotoItem
@@ -79,12 +104,14 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: GalleryViewModel by viewModels()
     private var voidOpen by mutableStateOf(false)
+    private var trashUnlocked by mutableStateOf(false)
     private var paused by mutableStateOf(false)
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 voidOpen = false
+                trashUnlocked = false
                 viewModel.onScreenOff()
             }
         }
@@ -104,22 +131,19 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
+        val permissions = requiredMediaPermissions()
 
-        val initiallyGranted = ContextCompat.checkSelfPermission(this, permission) ==
-                PackageManager.PERMISSION_GRANTED
+        val initiallyGranted = permissions.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
         viewModel.setPermissionGranted(initiallyGranted)
 
         setContent {
             PixieeTheme {
                 val permissionLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission()
-                ) { granted ->
-                    viewModel.setPermissionGranted(granted)
+                    ActivityResultContracts.RequestMultiplePermissions()
+                ) { grants ->
+                    viewModel.setPermissionGranted(grants.values.any { it })
                 }
 
                 val intentSenderLauncher = rememberLauncherForActivityResult(
@@ -133,6 +157,35 @@ class MainActivity : ComponentActivity() {
                 ) { result ->
                     if (result.resultCode == RESULT_OK) {
                         viewModel.unlockCurrentSession()
+                    }
+                }
+
+                var trashPromptPending by remember { mutableStateOf(false) }
+                val trashUnlockLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    trashPromptPending = false
+                    if (result.resultCode == RESULT_OK) {
+                        trashUnlocked = true
+                    }
+                }
+
+                val requestTrashUnlock: () -> Unit = {
+                    if (!trashUnlocked && !trashPromptPending) {
+                        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        @Suppress("DEPRECATION")
+                        val intent = if (km != null && km.isDeviceSecure) {
+                            km.createConfirmDeviceCredentialIntent(
+                                "Trash",
+                                "Verify to open Trash"
+                            )
+                        } else null
+                        if (intent != null) {
+                            trashPromptPending = true
+                            trashUnlockLauncher.launch(intent)
+                        } else {
+                            trashUnlocked = true
+                        }
                     }
                 }
 
@@ -166,7 +219,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     if (!initiallyGranted) {
-                        permissionLauncher.launch(permission)
+                        permissionLauncher.launch(permissions)
                     }
                     viewModel.intentSenderEvents.collect { sender ->
                         intentSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
@@ -217,10 +270,13 @@ class MainActivity : ComponentActivity() {
                     VoidSpaceScreen(viewModel, onClose = { voidOpen = false })
                 } else PixieeApp(
                     viewModel = viewModel,
+                    trashUnlocked = trashUnlocked,
+                    onRequestTrashUnlock = requestTrashUnlock,
+                    onLockTrash = { trashUnlocked = false },
                     onVoidSpace = { challenge(emptyList()) },
                     onOcclude = { if (!guest && it.isNotEmpty()) confirm = it },
                     onRequestUnlock = requestUnlock,
-                    onRequestPermission = { permissionLauncher.launch(permission) },
+                    onRequestPermission = { permissionLauncher.launch(permissions) },
                     onRequestAllFiles = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             val intent = Intent(
@@ -261,19 +317,26 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         paused = false
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+        val granted = requiredMediaPermissions().all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
-        val granted = ContextCompat.checkSelfPermission(this, permission) ==
-                PackageManager.PERMISSION_GRANTED
         if (granted) viewModel.setPermissionGranted(true)
     }
+
+    private fun requiredMediaPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO
+            )
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
 
     override fun onPause() {
         paused = true
         voidOpen = false
+        trashUnlocked = false
         super.onPause()
     }
 
@@ -288,6 +351,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PixieeApp(
     viewModel: GalleryViewModel,
+    trashUnlocked: Boolean,
+    onRequestTrashUnlock: () -> Unit,
+    onLockTrash: () -> Unit,
     onVoidSpace: () -> Unit,
     onOcclude: (List<PhotoItem>) -> Unit,
     onRequestUnlock: () -> Unit,
@@ -320,11 +386,20 @@ private fun PixieeApp(
     val albumGridColumns by viewModel.albumGridColumns.collectAsStateWithLifecycle()
     var albumsModalOpen by remember { mutableStateOf(false) }
     var showingAllAlbums by remember { mutableStateOf(false) }
+    val albumsGridState = rememberLazyGridState()
+    var trashTargetCenter by remember { mutableStateOf<Offset?>(null) }
+    var flyingTrash by remember { mutableStateOf<List<Pair<PhotoItem, Rect>>>(emptyList()) }
+    var resolveTileBounds by remember { mutableStateOf<(Long) -> Rect?>({ null }) }
+    var currentViewerItemId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(activeTab) {
         if (activeTab != PixieeTab.Albums) {
             albumsModalOpen = false
-            showingAllAlbums = false
+        }
+        if (activeTab == PixieeTab.Trash) {
+            if (!trashUnlocked) onRequestTrashUnlock()
+        } else {
+            onLockTrash()
         }
     }
 
@@ -405,6 +480,7 @@ private fun PixieeApp(
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = swipeEnabled,
+            beyondViewportPageCount = 2,
             key = { PixieeTab.entries[it].name },
             modifier = Modifier.fillMaxSize()
         ) { page ->
@@ -415,12 +491,17 @@ private fun PixieeApp(
                         GalleryHomeScreen(
                             photos = photos,
                             albums = albums,
-                            showAlbumStrip = selectedAlbumId == null && searchQuery.isBlank(),
+                            showAlbumStrip = false,
                             sortMode = sortMode,
                             onSortModeChange = viewModel::setSortMode,
                             columns = gridColumns,
                             onColumnsChange = viewModel::setGridColumns,
-                            onTrashSelected = viewModel::trashItems,
+                            onTrashSelected = { targetsWithBounds ->
+                                viewModel.trashItems(targetsWithBounds.map { it.first })
+                                flyingTrash = targetsWithBounds
+                                    .mapNotNull { (item, rect) -> rect?.let { item to it } }
+                                    .take(12)
+                            },
                             onOcclude = onOcclude,
                             onLockSelected = viewModel::startScopedLock,
                             onCreateTempAlbum = { items, lifetime ->
@@ -428,8 +509,11 @@ private fun PixieeApp(
                             },
                             onOpenAlbum = viewModel::openAlbum,
                             onSelectionActiveChange = { selectionActive = it },
-                            onPhotoClick = { idx ->
-                                viewModel.openViewer(photos, idx, currentAlbumName ?: "Pixiee")
+                            onPhotoClick = { idx, bounds ->
+                                viewModel.openViewer(photos, idx, currentAlbumName ?: "Pixiee", bounds)
+                            },
+                            onRegisterBoundsResolver = { resolver ->
+                                resolveTileBounds = resolver
                             }
                         )
                     }
@@ -457,18 +541,58 @@ private fun PixieeApp(
                         viewModel.toggleAlbumEssential(id, current)
                     },
                     onModalVisibleChange = { albumsModalOpen = it },
-                    getAlbumPhotos = viewModel::photosForAlbum
+                    getAlbumPhotos = viewModel::photosForAlbum,
+                    gridState = albumsGridState
                 )
 
-                PixieeTab.Trash -> TrashScreen(
-                    items = trashedItems,
-                    isBusy = isTrashBusy,
-                    onPreview = viewModel::setTrashPreview,
-                    onRestoreMany = viewModel::restoreItems,
-                    onDeleteMany = viewModel::deleteItemsForever,
-                    onEmptyTrash = viewModel::emptyTrash,
-                    onSelectionActiveChange = { selectionActive = it }
-                )
+                PixieeTab.Trash -> if (trashUnlocked) {
+                    TrashScreen(
+                        items = trashedItems,
+                        isBusy = isTrashBusy,
+                        onPreview = viewModel::setTrashPreview,
+                        onRestoreMany = viewModel::restoreItems,
+                        onDeleteMany = viewModel::deleteItemsForever,
+                        onEmptyTrash = viewModel::emptyTrash,
+                        onSelectionActiveChange = { selectionActive = it }
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(PixieeColors.Black)
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Trash is locked",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = PixieeColors.PureWhite
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Verify your screen lock to view deleted items.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = PixieeColors.Muted,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(20.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(PixieeColors.PureWhite)
+                                    .clickable(onClick = onRequestTrashUnlock)
+                                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Unlock Trash",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = PixieeColors.Black
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -520,39 +644,106 @@ private fun PixieeApp(
                     activeTab = shownTab,
                     trashCount = trashedItems.size,
                     onVoidSpace = onVoidSpace,
-                    onSelectTab = viewModel::selectTab
+                    onSelectTab = viewModel::selectTab,
+                    onTrashTargetPositioned = { trashTargetCenter = it }
                 )
             }
         }
 
         AnimatedVisibility(
             visible = viewerSession != null,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(170))
         ) {
             val session = viewerSession
             if (session != null) {
-                val lockKey = session.lock is ViewerLock.Locked
-                val lockPhotoKey = if (lockKey) session.items.firstOrNull()?.id else null
-                key(lockKey, lockPhotoKey, session.sessionEnded) {
-                    ViewerScreen(
-                        session = session,
-                        nowMs = nowMs,
-                        undoBanner = undoBanner,
-                        lastTrashedPhoto = pendingQueue.lastOrNull()?.takeIf {
-                            selectedAlbumId == null || it.bucketId == selectedAlbumId
-                        },
-                        statusPill = statusPill,
-                        onTrash = viewModel::trashPhotoFromViewer,
-                        onOcclude = { onOcclude(listOf(it)) },
-                        onSwipeDownRestore = viewModel::swipeDownRestore,
-                        onReviewPending = viewModel::openPendingSheet,
-                        onUndo = viewModel::undoLastTrash,
-                        onMoveToTrash = viewModel::flushPendingQueueToTrash,
-                        onLockCurrentPhoto = viewModel::lockCurrentViewerPhoto,
-                        onRequestUnlock = onRequestUnlock,
-                        onDismiss = viewModel::closeViewer
-                    )
+                val origin = session.originBounds
+                val scope = rememberCoroutineScope()
+                val openProgress = remember(origin) {
+                    Animatable(if (origin != null) 0f else 1f)
+                }
+                var isClosing by remember(session) { mutableStateOf(false) }
+                var closeBounds by remember(session) { mutableStateOf<Rect?>(null) }
+                val activeBounds = if (isClosing) closeBounds else origin
+
+                LaunchedEffect(origin) {
+                    if (origin != null && openProgress.value < 1f) {
+                        openProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                                visibilityThreshold = 0.0005f
+                            )
+                        )
+                    }
+                }
+                val handleDismiss: () -> Unit = {
+                    val resolvedTarget = currentViewerItemId?.let { resolveTileBounds(it) } ?: origin
+                    if (resolvedTarget != null && !isClosing) {
+                        closeBounds = resolvedTarget
+                        isClosing = true
+                        scope.launch {
+                            openProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = 260,
+                                    easing = FastOutSlowInEasing
+                                )
+                            )
+                            viewModel.closeViewer()
+                        }
+                    } else if (!isClosing) {
+                        viewModel.closeViewer()
+                    }
+                }
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    val p = openProgress.value.coerceIn(0f, 1f)
+                    val startScale = if (activeBounds != null) {
+                        (activeBounds.width / containerW).coerceIn(0.12f, 1f)
+                    } else 1f
+                    val startTx = if (activeBounds != null) activeBounds.center.x - containerW / 2f else 0f
+                    val startTy = if (activeBounds != null) activeBounds.center.y - containerH / 2f else 0f
+                    val cornerDp = lerp(22f, 0f, p).coerceAtLeast(0f).dp
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = lerp(startScale, 1f, p)
+                                scaleX = s
+                                scaleY = s
+                                translationX = lerp(startTx, 0f, p)
+                                translationY = lerp(startTy, 0f, p)
+                            }
+                            .clip(RoundedCornerShape(cornerDp))
+                    ) {
+                        val lockKey = session.lock is ViewerLock.Locked
+                        val lockPhotoKey = if (lockKey) session.items.firstOrNull()?.id else null
+                        key(lockKey, lockPhotoKey, session.sessionEnded) {
+                            ViewerScreen(
+                                session = session,
+                                nowMs = nowMs,
+                                undoBanner = undoBanner,
+                                lastTrashedPhoto = pendingQueue.lastOrNull()?.takeIf {
+                                    selectedAlbumId == null || it.bucketId == selectedAlbumId
+                                },
+                                statusPill = statusPill,
+                                onTrash = viewModel::trashPhotoFromViewer,
+                                onOcclude = { onOcclude(listOf(it)) },
+                                onSwipeDownRestore = viewModel::swipeDownRestore,
+                                onReviewPending = viewModel::openPendingSheet,
+                                onUndo = viewModel::undoLastTrash,
+                                onMoveToTrash = viewModel::flushPendingQueueToTrash,
+                                onLockCurrentPhoto = viewModel::lockCurrentViewerPhoto,
+                                onRequestUnlock = onRequestUnlock,
+                                onCurrentItemChanged = { currentViewerItemId = it },
+                                onDismiss = handleDismiss
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -579,6 +770,100 @@ private fun PixieeApp(
                 onRestoreSelected = viewModel::restorePendingItems,
                 onTrashAllNow = viewModel::flushPendingQueueToTrash,
                 onDismiss = viewModel::closePendingSheet
+            )
+        }
+
+        val targetCenter = trashTargetCenter
+        if (flyingTrash.isNotEmpty() && targetCenter != null) {
+            FlyingTrashOverlay(
+                items = flyingTrash,
+                targetCenter = targetCenter,
+                onFinished = { flyingTrash = emptyList() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FlyingTrashOverlay(
+    items: List<Pair<PhotoItem, Rect>>,
+    targetCenter: Offset,
+    onFinished: () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val jumpHeightPx = with(density) { 58.dp.toPx() }
+    val progress = remember(items) { Animatable(0f) }
+
+    LaunchedEffect(items) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 640, easing = FastOutSlowInEasing)
+        )
+        onFinished()
+    }
+
+    // Two-phase physical toss:
+    // 0.0..0.36: smooth jump upward off the grid (EaseOutSine)
+    // 0.36..1.0: smooth gravity-accelerated fall right into the Trash pill (EaseInSine)
+    val p = progress.value.coerceIn(0f, 1f)
+    val jumpSplit = 0.36f
+    Box(modifier = Modifier.fillMaxSize()) {
+        items.forEachIndexed { index, (item, startRect) ->
+            val sizePx = startRect.width.coerceAtLeast(1f)
+            val sizeDp = with(density) { sizePx.toDp() }
+            val apexX = lerp(startRect.center.x, targetCenter.x, 0.22f)
+            val apexY = startRect.center.y - jumpHeightPx
+
+            val cx: Float
+            val cy: Float
+            val scale: Float
+            val rot: Float
+            if (p <= jumpSplit) {
+                val t = EaseOutSine.transform(p / jumpSplit)
+                cx = lerp(startRect.center.x, apexX, t)
+                cy = lerp(startRect.center.y, apexY, t)
+                scale = lerp(1f, 1.08f, t)
+                rot = lerp(0f, if (index % 2 == 0) -6f else 6f, t)
+            } else {
+                val fallT = (p - jumpSplit) / (1f - jumpSplit)
+                val easedFallX = FastOutSlowInEasing.transform(fallT)
+                val easedFallY = EaseInSine.transform(fallT)
+                cx = lerp(apexX, targetCenter.x, easedFallX)
+                cy = lerp(apexY, targetCenter.y, easedFallY)
+                scale = lerp(1.08f, 0.16f, easedFallX)
+                rot = lerp(if (index % 2 == 0) -6f else 6f, 0f, easedFallX)
+            }
+            val alpha = if (p < 0.92f) 1f else lerp(1f, 0f, (p - 0.92f) / 0.08f)
+
+            val request = remember(item.id) {
+                ImageRequest.Builder(context)
+                    .data(item.uri)
+                    .memoryCacheKey("thumb_${item.id}")
+                    .setParameter("pixiee_thumb", true)
+                    .size(256)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (cx - sizePx / 2f).roundToInt(),
+                            (cy - sizePx / 2f).roundToInt()
+                        )
+                    }
+                    .size(sizeDp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        rotationZ = rot
+                        this.alpha = alpha
+                    }
+                    .clip(RoundedCornerShape(16.dp))
             )
         }
     }
