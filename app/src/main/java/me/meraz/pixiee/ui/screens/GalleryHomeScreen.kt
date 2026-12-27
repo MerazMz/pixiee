@@ -903,6 +903,7 @@ fun PhotoGridTile(
             .aspectRatio(1f)
             .clip(shape)
             .background(PixieeColors.Surface)
+            .photoDotGrid(photo.id)
             .clickable(onClick = onClick)
     ) {
         key(PhotoRotations.version(photo.uri)) {

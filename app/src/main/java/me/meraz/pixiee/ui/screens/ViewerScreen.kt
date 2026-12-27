@@ -327,17 +327,9 @@ fun ViewerScreen(
                 exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.86f),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp)
             ) {
-                Box(
-                    Modifier.size(42.dp).background(PixieeColors.SurfaceElevated, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (restore) PixieeIcons.Restore else PixieeIcons.Trash,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp),
-                        tint = PixieeColors.White
-                    )
-                }
+                val animation = motion?.takeIf { it.restoring == restore }
+                val dock = remember { animation }
+                GenieOrb(restore) { (animation ?: dock)?.fold ?: 0f }
             }
         }
 
@@ -712,6 +704,7 @@ private fun ZoomableSwipeablePhoto(
                 scaleX = zoomScale * fit
                 scaleY = zoomScale * fit
             }
+            .photoDotGrid(photo.id, viewer = true) { aspect }
     )
 }
 

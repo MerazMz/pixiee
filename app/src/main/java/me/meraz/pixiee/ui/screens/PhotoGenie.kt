@@ -26,7 +26,8 @@ internal class PhotoGenie(
     val backdropId: Long?,
     private val backdrop: Bitmap?
 ) {
-    private var fold by mutableFloatStateOf(if (restoring) 1f else 0f)
+    var fold by mutableFloatStateOf(if (restoring) 1f else 0f)
+        private set
     var settling by mutableStateOf(false)
         private set
 
