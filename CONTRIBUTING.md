@@ -8,7 +8,11 @@ Every task gets its own branch and pull request. Nobody commits directly to `mai
    git pull
    git checkout -b short-task-name
    ```
-2. **Work only on that branch.** Keep it to one task, and commit as you go.
+2. **Work only on that branch.** Keep it to one task, and commit as you go. Don't remove or change an existing feature unless the maintainer has agreed. Before opening a pull request, check that existing features still work:
+   ```bash
+   ./gradlew :app:testDebugUnitTest
+   ```
+   If a test fails, fix the code rather than the test. Add a test for any new feature you want protected.
 3. **Open a pull request when the work is complete.**
    ```bash
    git push -u origin short-task-name

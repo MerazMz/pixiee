@@ -1,0 +1,9 @@
+# Changes to the checks that protect existing features need the maintainer's review.
+/.github/ @MerazMz
+/app/src/test/ @MerazMz
+/app/build.gradle.kts @MerazMz
+/build.gradle.kts @MerazMz
+/settings.gradle.kts @MerazMz
+/gradle/ @MerazMz
+/gradlew @MerazMz
+/gradlew.bat @MerazMz
