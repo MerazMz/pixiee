@@ -1,8 +1,11 @@
 package me.meraz.pixiee.ui
 
+import android.app.AppOpsManager
 import android.app.Application
 import android.net.Uri
 import android.os.Looper
+import android.os.Process
+import me.meraz.pixiee.data.PhotoItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -14,8 +17,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowEnvironment
-import me.meraz.pixiee.data.PhotoItem
 import java.time.LocalDate
 
 /**
@@ -32,8 +33,11 @@ class TrashAndRestoreTest {
 
     @Before
     fun setUp() {
-        ShadowEnvironment.setIsExternalStorageManager(true)
         app = RuntimeEnvironment.getApplication()
+        // Grant all-files access, so photos go to Trash without a system dialog.
+        shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(
+            "android:manage_external_storage", Process.myUid(), app.packageName, AppOpsManager.MODE_ALLOWED
+        )
         viewModel = GalleryViewModel(app)
     }
 
