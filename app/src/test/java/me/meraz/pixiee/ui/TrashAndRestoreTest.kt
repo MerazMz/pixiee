@@ -17,6 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowEnvironment
 import java.time.LocalDate
 
 /**
@@ -35,6 +36,7 @@ class TrashAndRestoreTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         // Grant all-files access, so photos go to Trash without a system dialog.
+        ShadowEnvironment.addExternalDir("shared")
         shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(
             "android:manage_external_storage", Process.myUid(), app.packageName, AppOpsManager.MODE_ALLOWED
         )
