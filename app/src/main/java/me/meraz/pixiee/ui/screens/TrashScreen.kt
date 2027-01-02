@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,10 +33,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -44,11 +47,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -57,10 +63,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +79,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -82,6 +90,7 @@ import me.meraz.pixiee.ui.components.HoldToConfirm
 import me.meraz.pixiee.ui.components.MetadataSheet
 import me.meraz.pixiee.ui.components.PreviewPhoto
 import me.meraz.pixiee.ui.components.SelectionPreview
+import me.meraz.pixiee.ui.components.ZoomablePhoto
 import me.meraz.pixiee.ui.components.fileExtension
 import me.meraz.pixiee.ui.components.formatDateTime
 import me.meraz.pixiee.ui.components.formatFileSize
@@ -104,6 +113,7 @@ fun TrashScreen(
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
     var confirmDeleteTargets by remember { mutableStateOf<List<TrashedItem>?>(null) }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
+    var columns by rememberSaveable { mutableIntStateOf(3) }
 
     // Back clears an active selection before it navigates anywhere
     val selectionActive = selectedIds.isNotEmpty()
@@ -163,7 +173,6 @@ fun TrashScreen(
         return
     }
 
-    val context = LocalContext.current
     val pixieeHaptics = rememberPixieeHaptics()
     val density = LocalDensity.current
     val inSelection = selectedIds.isNotEmpty()
@@ -228,9 +237,40 @@ fun TrashScreen(
     Box(modifier = modifier.fillMaxSize()) {
         LazyVerticalGrid(
             state = gridState,
-            columns = GridCells.Fixed(3),
+            columns = GridCells.Fixed(columns),
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var zoom = 1f
+                        var pinching = false
+                        var stepped = false
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (isDragSelecting) break
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed > 1) pinching = true
+                            if (pinching) {
+                                // Keep the remaining finger from opening or selecting a tile.
+                                event.changes.forEach { it.consume() }
+                                if (!stepped && pressed > 1) {
+                                    zoom *= event.calculateZoom()
+                                    val next = when {
+                                        zoom > 1.22f -> columns - 1
+                                        zoom < 1f / 1.22f -> columns + 1
+                                        else -> columns
+                                    }.coerceIn(1, 7)
+                                    if (next != columns) {
+                                        columns = next
+                                        stepped = true
+                                        pixieeHaptics.selectConfirm()
+                                    }
+                                }
+                            }
+                        } while (pressed > 0)
+                    }
+                }
                 .pointerInput(items) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -266,7 +306,7 @@ fun TrashScreen(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 event.changes.forEach { change ->
-                                    if (change.pressed || change.positionChanged()) change.consume()
+                                    change.consume()
                                 }
                                 val change = event.changes.firstOrNull { it.pressed } ?: break
                                 dragPointerPos = change.position
@@ -292,6 +332,7 @@ fun TrashScreen(
                 val isSelected = item.id in selectedIds
                 TrashTile(
                     item = item,
+                    columns = columns,
                     isSelected = isSelected,
                     inSelection = inSelection,
                     onExpand = { previewIndex = index },
@@ -305,6 +346,8 @@ fun TrashScreen(
                 )
             }
         }
+
+        TrashScrollbar(gridState, columns, Modifier.align(Alignment.CenterEnd))
 
         // Bottom action zone, lifted above the floating nav pill
         Column(
@@ -397,19 +440,113 @@ fun TrashScreen(
 }
 
 @Composable
+private fun TrashScrollbar(grid: LazyGridState, columns: Int, modifier: Modifier) {
+    val scrollable by remember(grid) {
+        derivedStateOf { grid.canScrollForward || grid.canScrollBackward }
+    }
+    if (!scrollable) return
+
+    val haptics = rememberPixieeHaptics()
+    var trackHeight by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var fraction by remember { mutableFloatStateOf(0f) }
+
+    // All rows have the same pitch, including the gap except after the last row.
+    fun rowPitch(): Int {
+        val info = grid.layoutInfo
+        return (info.visibleItemsInfo.firstOrNull()?.size?.height ?: 0) + info.mainAxisItemSpacing
+    }
+
+    fun scrollRange(pitch: Int): Int {
+        val info = grid.layoutInfo
+        val rows = (info.totalItemsCount + columns - 1) / columns
+        return (rows * pitch - info.mainAxisItemSpacing + info.beforeContentPadding +
+            info.afterContentPadding - info.viewportSize.height).coerceAtLeast(1)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(top = 128.dp, bottom = 160.dp)
+            .width(26.dp)
+            .onSizeChanged { trackHeight = it.height.toFloat() }
+            .pointerInput(grid, columns) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val thumb = 48.dp.toPx().coerceAtMost(size.height.toFloat())
+                    val travel = (size.height - thumb).coerceAtLeast(1f)
+                    var bucket = -1
+                    fun scrub(y: Float) {
+                        fraction = ((y - thumb / 2f) / travel).coerceIn(0f, 1f)
+                        val pitch = rowPitch().coerceAtLeast(1)
+                        val target = (scrollRange(pitch) * fraction).roundToInt()
+                        val lastRow = (grid.layoutInfo.totalItemsCount - 1).coerceAtLeast(0) / columns
+                        val row = (target / pitch).coerceAtMost(lastRow)
+                        grid.requestScrollToItem(row * columns, target - row * pitch)
+                        val next = (fraction * 32).toInt()
+                        if (next != bucket) haptics.scrubTick()
+                        bucket = next
+                    }
+                    dragging = true
+                    try {
+                        scrub(down.position.y)
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                            scrub(change.position.y)
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                }
+            }
+            .padding(end = 5.dp)
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterEnd).padding(end = 2.dp)
+                .width(3.dp).fillMaxHeight()
+                .background(PixieeColors.Subtle.copy(alpha = 0.45f), CircleShape)
+        )
+        Box(
+            Modifier.align(Alignment.TopEnd)
+                .graphicsLayer {
+                    // Read scroll offsets only during drawing, including partial rows.
+                    val progress = if (dragging) fraction else {
+                        val pitch = rowPitch()
+                        val offset = grid.firstVisibleItemIndex / columns * pitch + grid.firstVisibleItemScrollOffset
+                        (offset.toFloat() / scrollRange(pitch)).coerceIn(0f, 1f)
+                    }
+                    translationY = progress * (trackHeight - size.height).coerceAtLeast(0f)
+                }
+                .size(7.dp, 48.dp)
+                .background(if (dragging) PixieeColors.PureWhite else PixieeColors.Muted, CircleShape)
+        )
+    }
+}
+
+@Composable
 private fun TrashTile(
     item: TrashedItem,
+    columns: Int,
     isSelected: Boolean,
     inSelection: Boolean,
     onExpand: () -> Unit,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val shape = RoundedCornerShape(when (columns) {
+        in 1..3 -> 20.dp
+        4 -> 16.dp
+        5 -> 10.dp
+        else -> 7.dp
+    })
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(shape)
             .background(PixieeColors.Surface)
             .clickable(onClick = onClick)
     ) {
@@ -436,13 +573,14 @@ private fun TrashTile(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(6.dp)
+                    .padding(if (columns > 4) 2.dp else 6.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(PixieeColors.PillDark)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .padding(horizontal = if (columns > 4) 3.dp else 8.dp, vertical = 3.dp)
             ) {
                 Text(
                     text = "${item.daysRemaining}d",
+                    maxLines = 1,
                     style = MaterialTheme.typography.labelSmall,
                     color = PixieeColors.White
                 )
@@ -471,14 +609,14 @@ private fun TrashTile(
         }
 
         if (inSelection) {
-            ExpandButton(item.displayName, 3, onExpand, Modifier.align(Alignment.BottomEnd))
+            ExpandButton(item.displayName, columns, onExpand, Modifier.align(Alignment.BottomEnd))
         }
 
         if (isSelected) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .border(2.dp, PixieeColors.PureWhite, RoundedCornerShape(20.dp))
+                    .border(2.dp, PixieeColors.PureWhite, shape)
             )
         }
     }
@@ -610,31 +748,74 @@ private fun SelectionActionBar(
 @Composable
 fun TrashPreviewOverlay(
     item: TrashedItem,
-    onRestore: () -> Unit,
-    onDeleteForever: () -> Unit,
+    items: List<TrashedItem>,
+    onRestore: (TrashedItem) -> Unit,
+    onDeleteForever: (TrashedItem) -> Unit,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
-    val context = LocalContext.current
-    var showInfoSheet by remember { mutableStateOf(false) }
+    val start = remember(item.id) { items.indexOfFirst { it.id == item.id } }
+    if (start < 0 || items.isEmpty()) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+    val pager = rememberPagerState(initialPage = start) { items.size }
+    var deleteTarget by remember { mutableStateOf<TrashedItem?>(null) }
+    deleteTarget?.let { photo ->
+        DeleteConfirmDialog(
+            items = listOf(photo),
+            title = "Delete this photo forever?",
+            body = "This can't be undone.",
+            confirmLabel = "Delete",
+            onCancel = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                onDeleteForever(photo)
+            }
+        )
+    }
+    var zoomedId by remember { mutableStateOf<Long?>(null) }
+    val current = items.getOrNull(pager.currentPage)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(PixieeColors.Black)
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(item.uri)
-                .memoryCacheKey("trash_full_${item.id}")
-                .placeholderMemoryCacheKey("thumb_${item.id}")
-                .size(2048)
-                .crossfade(false)
-                .build(),
-            contentDescription = item.displayName,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize()
-        )
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxSize(),
+            key = { items[it].id },
+            userScrollEnabled = current?.id != zoomedId
+        ) { page ->
+            val photo = items[page]
+            ZoomablePhoto(
+                photo = PreviewPhoto(photo.id, photo.uri, photo.displayName),
+                isCurrent = page == pager.currentPage,
+                onZoomedChange = { zoomedId = if (it) photo.id else null }
+            )
+        }
+        if (current != null) {
+            TrashPreviewControls(
+                item = current,
+                enabled = !pager.isScrollInProgress,
+                onRestore = { onRestore(current) },
+                onDeleteForever = { deleteTarget = current },
+                onDismiss = onDismiss
+            )
+        }
+    }
+}
 
+@Composable
+private fun TrashPreviewControls(
+    item: TrashedItem,
+    enabled: Boolean,
+    onRestore: () -> Unit,
+    onDeleteForever: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var showInfoSheet by remember(item.id) { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -704,7 +885,7 @@ fun TrashPreviewOverlay(
                     .height(50.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(PixieeColors.PureWhite)
-                    .clickable(onClick = onRestore),
+                    .clickable(enabled = enabled, onClick = onRestore),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -729,7 +910,7 @@ fun TrashPreviewOverlay(
                     .height(50.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(PixieeColors.SurfaceElevated)
-                    .clickable(onClick = onDeleteForever),
+                    .clickable(enabled = enabled, onClick = onDeleteForever),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -8,8 +8,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -35,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -42,7 +41,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -53,7 +51,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,24 +59,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +93,10 @@ import coil.request.ImageRequest
 import me.meraz.pixiee.data.AlbumSummary
 import me.meraz.pixiee.data.PhotoItem
 import me.meraz.pixiee.ui.TempViewAlbum
+import me.meraz.pixiee.ui.components.ActionRail
+import me.meraz.pixiee.ui.components.RailDivider
+import me.meraz.pixiee.ui.components.RailItem
+import me.meraz.pixiee.ui.components.railCountLabel
 import me.meraz.pixiee.ui.icons.PixieeIcons
 import me.meraz.pixiee.ui.rememberPixieeHaptics
 import me.meraz.pixiee.ui.theme.PixieeColors
@@ -101,8 +106,6 @@ private const val ALBUM_STEP_ZOOM = 1.22f
 private const val MIN_ALBUM_COLUMNS = 1
 private const val MAX_ALBUM_COLUMNS = 7
 
-private val ArcHairline = Color(0x16FFFFFF)
-private val ArcPopoverSurface = Color(0xEB18181C)
 private val ArcToolbarSurface = Color(0xFF141418)
 private val ArcScrim = Brush.verticalGradient(
     0.0f to Color.Transparent,
@@ -114,7 +117,6 @@ private val CoverLarge = RoundedCornerShape(20.dp)
 private val CoverMedium = RoundedCornerShape(16.dp)
 private val CoverSmall = RoundedCornerShape(11.dp)
 private val CoverTiny = RoundedCornerShape(7.dp)
-private val PopoverShape = RoundedCornerShape(16.dp)
 private val CoverPickerTileShape = RoundedCornerShape(14.dp)
 private val PillShape = RoundedCornerShape(999.dp)
 
@@ -133,7 +135,8 @@ private fun coverShapeFor(columns: Int): RoundedCornerShape = when {
 private sealed interface AlbumEntry {
     data class SectionRow(
         val title: String,
-        val showViewAll: Boolean = false
+        val showViewAll: Boolean = false,
+        val showCreate: Boolean = true
     ) : AlbumEntry
 
     data class TempTile(val temp: TempViewAlbum) : AlbumEntry
@@ -162,17 +165,16 @@ fun AlbumsScreen(
     onToggleAlbumEssential: (Long) -> Unit,
     onModalVisibleChange: (Boolean) -> Unit,
     getAlbumPhotos: (Long) -> List<PhotoItem>,
+    gridState: LazyGridState,
+    active: Boolean,
+    onAlbumAction: (AlbumSummary, String) -> Unit,
+    onCreateAlbum: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val pixieeHaptics = rememberPixieeHaptics()
     val density = LocalDensity.current
-    val gridState = rememberLazyGridState()
-
-    val tileBounds = remember { mutableStateMapOf<Long, Rect>() }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var actionTarget by remember { mutableStateOf<AlbumSummary?>(null) }
-    var actionAnchor by remember { mutableStateOf<Rect?>(null) }
-    var actionTouchPoint by remember { mutableStateOf<Offset?>(null) }
     var coverPickerTarget by remember { mutableStateOf<AlbumSummary?>(null) }
     var coverPickerPhotos by remember { mutableStateOf<List<PhotoItem>>(emptyList()) }
 
@@ -206,7 +208,7 @@ fun AlbumsScreen(
     val entries = remember(ordered, tempAlbums, albums.size, showingAll, searchQuery) {
         val list = ArrayList<AlbumEntry>(activePool.size + tempAlbums.size + 4)
         if (searchQuery.isBlank() && !showingAll && tempAlbums.isNotEmpty()) {
-            list.add(AlbumEntry.SectionRow("Temporary views"))
+            list.add(AlbumEntry.SectionRow("Temporary views", showCreate = false))
             tempAlbums.forEach { list.add(AlbumEntry.TempTile(it)) }
         }
         when {
@@ -241,10 +243,8 @@ fun AlbumsScreen(
     }
     BackHandler(enabled = coverPickerTarget == null && actionTarget != null) {
         actionTarget = null
-        actionAnchor = null
-        actionTouchPoint = null
     }
-    BackHandler(enabled = coverPickerTarget == null && actionTarget == null && showingAll) {
+    BackHandler(enabled = active && coverPickerTarget == null && actionTarget == null && showingAll) {
         onShowingAllChange(false)
     }
 
@@ -301,7 +301,7 @@ fun AlbumsScreen(
             .fillMaxSize()
             .background(PixieeColors.Black)
             .onSizeChanged { containerSize = it }
-            .pointerInput(activePool, columns, firstAlbum, modalOpen) {
+            .pointerInput(gridState, activePool, columns, firstAlbum, modalOpen) {
                 if (modalOpen) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -323,8 +323,6 @@ fun AlbumsScreen(
                             if (!change.pressed) {
                                 val result = preview
                                 if (result == null) {
-                                    actionAnchor = tileBounds[album.bucketId]
-                                    actionTouchPoint = down.position
                                     actionTarget = album
                                 } else if (result != activePool) {
                                     onReorder(result.map { it.bucketId })
@@ -344,22 +342,25 @@ fun AlbumsScreen(
                 }
             }
     ) {
+        val gridModifier = if (modalOpen) Modifier.clearAndSetSemantics { } else Modifier
         if (albums.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = gridModifier.fillMaxSize(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = "No albums found",
                     style = MaterialTheme.typography.bodyMedium,
                     color = PixieeColors.Muted
                 )
+                CreateAlbumButton(onCreateAlbum)
             }
         } else {
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(columns),
-                modifier = Modifier
+                modifier = gridModifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -445,6 +446,7 @@ fun AlbumsScreen(
                                     color = PixieeColors.White,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (entry.showCreate) CreateAlbumButton(onCreateAlbum)
                                 if (entry.showViewAll) {
                                     Text(
                                         text = "View all",
@@ -481,11 +483,6 @@ fun AlbumsScreen(
 
                         is AlbumEntry.Tile -> {
                             val position = index - firstAlbum
-                            fun showMenu() {
-                                actionAnchor = tileBounds[entry.album.bucketId]
-                                actionTouchPoint = actionAnchor?.center
-                                actionTarget = entry.album
-                            }
                             ArcAlbumCard(
                                 album = entry.album,
                                 columns = columns,
@@ -494,7 +491,7 @@ fun AlbumsScreen(
                                 modifier = Modifier
                                     .graphicsLayer { alpha = if (preview != null && held == entry.album) 0f else 1f }
                                     .semantics {
-                                        onLongClick("Album options") { showMenu(); true }
+                                        onLongClick("Album options") { actionTarget = entry.album; true }
                                         customActions = listOf(-1, 1).mapNotNull { step ->
                                             val to = position + step
                                             if (to !in ordered.indices) return@mapNotNull null
@@ -508,10 +505,7 @@ fun AlbumsScreen(
                                         fadeInSpec = null,
                                         placementSpec = AlbumResizeSpring,
                                         fadeOutSpec = null
-                                    )
-                                    .onGloballyPositioned { coords ->
-                                        tileBounds[entry.album.bucketId] = coords.boundsInRoot()
-                                    },
+                                    ),
                                 onClick = { onOpenAlbum(entry.album.bucketId) }
                             )
                         }
@@ -532,105 +526,34 @@ fun AlbumsScreen(
             )
         }
 
-        // Subtle scrim behind anchored floating popover
-        AnimatedVisibility(
-            visible = actionTarget != null,
-            enter = fadeIn(tween(110)),
-            exit = fadeOut(tween(110))
-        ) {
+        actionTarget?.let { target ->
+            fun finishAction(action: () -> Unit) {
+                actionTarget = null
+                pixieeHaptics.selectConfirm()
+                action()
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0x45000000))
-                    .clickable {
-                        actionTarget = null
-                        actionAnchor = null
-                        actionTouchPoint = null
-                    }
+                    .clearAndSetSemantics { }
+                    .clickable { actionTarget = null }
             )
-        }
-
-        // Compact floating menu positioned directly beside the user's finger
-        val target = actionTarget
-        val popSideFromRight = (actionTouchPoint?.x ?: actionAnchor?.center?.x ?: (containerSize.width / 2f)) >
-                (containerSize.width / 2f)
-        AnimatedVisibility(
-            visible = target != null,
-            enter = scaleIn(
-                initialScale = 0.88f,
-                transformOrigin = TransformOrigin(if (popSideFromRight) 1f else 0f, 0.5f),
-                animationSpec = tween(140)
-            ) + fadeIn(tween(110)),
-            exit = scaleOut(
-                targetScale = 0.90f,
-                transformOrigin = TransformOrigin(if (popSideFromRight) 1f else 0f, 0.5f),
-                animationSpec = tween(110)
-            ) + fadeOut(tween(90))
-        ) {
-            if (target != null) {
-                val popWidthPx = with(density) { 196.dp.roundToPx() }
-                val estHeightPx = with(density) {
-                    (if (target.hasCustomCover) 186.dp else 150.dp).roundToPx()
-                }
-                val edgeMarginPx = with(density) { 12.dp.roundToPx() }
-                val sideGapPx = with(density) { 16.dp.roundToPx() }
-                val topSafePx = with(density) { 88.dp.roundToPx() }
-                val bottomSafePx = with(density) { 28.dp.roundToPx() }
-
-                val touch = actionTouchPoint ?: actionAnchor?.center
-                val maxX = (containerSize.width - popWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                val maxY = (containerSize.height - estHeightPx - bottomSafePx).coerceAtLeast(topSafePx)
-
-                val posX = if (touch != null) {
-                    if (touch.x > containerSize.width / 2f) {
-                        (touch.x.roundToInt() - popWidthPx - sideGapPx).coerceIn(edgeMarginPx, maxX)
-                    } else {
-                        (touch.x.roundToInt() + sideGapPx).coerceIn(edgeMarginPx, maxX)
+            AlbumActionRail(
+                album = target,
+                onClear = { actionTarget = null },
+                onAction = { action -> finishAction { onAlbumAction(target, action) } },
+                onChangeCover = {
+                    finishAction {
+                        coverPickerPhotos = getAlbumPhotos(target.bucketId)
+                        coverPickerTarget = target
                     }
-                } else {
-                    ((containerSize.width - popWidthPx) / 2).coerceAtLeast(edgeMarginPx)
-                }
-                val posY = if (touch != null) {
-                    (touch.y.roundToInt() - estHeightPx / 2).coerceIn(topSafePx, maxY)
-                } else {
-                    ((containerSize.height - estHeightPx) / 2).coerceIn(topSafePx, maxY)
-                }
-
-                Box(modifier = Modifier.fillMaxSize()) {
-                    FloatingAlbumPopover(
-                        album = target,
-                        onChangeCover = {
-                            actionTarget = null
-                            actionAnchor = null
-                            actionTouchPoint = null
-                            coverPickerPhotos = getAlbumPhotos(target.bucketId)
-                            coverPickerTarget = target
-                        },
-                        onResetCover = {
-                            onResetAlbumCover(target.bucketId)
-                            pixieeHaptics.selectConfirm()
-                            actionTarget = null
-                            actionAnchor = null
-                            actionTouchPoint = null
-                        },
-                        onToggleEssential = {
-                            onToggleAlbumEssential(target.bucketId)
-                            pixieeHaptics.selectConfirm()
-                            actionTarget = null
-                            actionAnchor = null
-                            actionTouchPoint = null
-                        },
-                        onToggleHide = {
-                            onToggleAlbumHidden(target.bucketId)
-                            pixieeHaptics.selectConfirm()
-                            actionTarget = null
-                            actionAnchor = null
-                            actionTouchPoint = null
-                        },
-                        modifier = Modifier.offset { IntOffset(posX, posY) }
-                    )
-                }
-            }
+                },
+                onResetCover = { finishAction { onResetAlbumCover(target.bucketId) } },
+                onToggleEssential = { finishAction { onToggleAlbumEssential(target.bucketId) } },
+                onToggleHide = { finishAction { onToggleAlbumHidden(target.bucketId) } },
+                modifier = Modifier.align(Alignment.CenterStart).systemBarsPadding().padding(start = 8.dp, top = 12.dp, bottom = 12.dp)
+            )
         }
 
         // Full-screen Cover Picker
@@ -707,7 +630,9 @@ private fun ArcAlbumCard(
                 .clip(shape)
                 .background(PixieeColors.Surface)
         ) {
-            AsyncImage(
+            if (album.count == 0) {
+                Icon(PixieeIcons.CoverPhoto, "Empty album", Modifier.align(Alignment.Center), PixieeColors.Muted)
+            } else AsyncImage(
                 model = request,
                 contentDescription = album.name,
                 contentScale = ContentScale.Crop,
@@ -835,106 +760,85 @@ private fun ArcAlbumCard(
     }
 }
 
-/**
- * Tight, minimal floating menu anchored directly near the long-pressed album.
- */
+private fun albumIcon(name: String, draw: PathBuilder.() -> Unit) =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+        path(
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) { draw() }
+    }.build()
+
+internal val MoveIcon = albumIcon("Move") {
+    moveTo(3f, 12f); lineTo(21f, 12f)
+    moveTo(14f, 5f); lineTo(21f, 12f); lineTo(14f, 19f)
+}
+internal val CopyIcon = albumIcon("Copy") {
+    moveTo(8f, 8f); lineTo(21f, 8f); lineTo(21f, 21f); lineTo(8f, 21f); close()
+    moveTo(4f, 16f); lineTo(3f, 16f); lineTo(3f, 3f); lineTo(16f, 3f); lineTo(16f, 4f)
+}
+private val MergeIcon = albumIcon("Merge") {
+    moveTo(4f, 21f); lineTo(12f, 13f); lineTo(20f, 21f)
+    moveTo(12f, 13f); lineTo(12f, 3f)
+    moveTo(7f, 8f); lineTo(12f, 3f); lineTo(17f, 8f)
+}
+private val RenameIcon = albumIcon("Rename") {
+    moveTo(3f, 21f); lineTo(4f, 16f); lineTo(17f, 3f); lineTo(21f, 7f); lineTo(8f, 20f); close()
+    moveTo(14f, 6f); lineTo(18f, 10f)
+}
+
 @Composable
-private fun FloatingAlbumPopover(
+private fun CreateAlbumButton(onClick: () -> Unit) {
+    Text(
+        text = "Create album",
+        style = MaterialTheme.typography.labelMedium,
+        color = PixieeColors.White,
+        modifier = Modifier
+            .clip(PillShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 16.dp)
+    )
+}
+
+@Composable
+private fun AlbumActionRail(
     album: AlbumSummary,
+    onClear: () -> Unit,
+    onAction: (String) -> Unit,
     onChangeCover: () -> Unit,
     onResetCover: () -> Unit,
     onToggleEssential: () -> Unit,
     onToggleHide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier
-            .width(196.dp)
-            .border(0.5.dp, ArcHairline, PopoverShape)
-            .clickable(enabled = false) { },
-        shape = PopoverShape,
-        color = ArcPopoverSurface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-        ) {
-            Text(
-                text = album.name,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp
-                ),
-                color = PixieeColors.Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .height(0.5.dp)
-                    .background(ArcHairline)
-            )
-            PopoverRow(
-                icon = PixieeIcons.CoverPhoto,
-                label = "Change cover",
-                onClick = onChangeCover
-            )
+    ActionRail(modifier.semantics { paneTitle = "Album options: ${album.name}" }) {
+        RailItem(PixieeIcons.Close, railCountLabel(album.count), "Clear selection, ${album.name}", onClear)
+        RailItem(RenameIcon, "Rename", "Rename album", { onAction("Rename") })
+        if (album.count > 0) {
+            RailItem(MoveIcon, "Move", "Move photos to another album", { onAction("Move") })
+            RailItem(CopyIcon, "Copy", "Copy photos to another album", { onAction("Copy") })
+            RailItem(MergeIcon, "Merge", "Merge with another album", { onAction("Merge") })
+            RailItem(PixieeIcons.CoverPhoto, "Cover", "Change cover", onChangeCover)
             if (album.hasCustomCover) {
-                PopoverRow(
-                    icon = PixieeIcons.Restore,
-                    label = "Reset cover",
-                    onClick = onResetCover
-                )
+                RailItem(PixieeIcons.Restore, "Reset", "Reset cover", onResetCover)
             }
-            PopoverRow(
-                icon = PixieeIcons.Pin,
-                label = if (album.isEssential) "Remove essential" else "Add to essential",
-                onClick = onToggleEssential
+            RailItem(
+                PixieeIcons.Pin,
+                if (album.isEssential) "Unpin" else "Pin",
+                if (album.isEssential) "Remove from essentials" else "Add to essentials",
+                onToggleEssential
             )
-            PopoverRow(
-                icon = if (album.isHidden) PixieeIcons.Eye else PixieeIcons.EyeOff,
-                label = if (album.isHidden) "Show in Photos" else "Hide from Photos",
-                onClick = onToggleHide
+            RailItem(
+                if (album.isHidden) PixieeIcons.Eye else PixieeIcons.EyeOff,
+                if (album.isHidden) "Show" else "Hide",
+                if (album.isHidden) "Show in Photos" else "Hide from Photos",
+                onToggleHide
             )
+            RailItem(PixieeIcons.Void, "Void", "Move album to Void", { onAction("Void") })
         }
-    }
-}
-
-@Composable
-private fun PopoverRow(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = PixieeColors.White,
-            modifier = Modifier.size(15.dp)
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium
-            ),
-            color = PixieeColors.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        RailDivider()
+        RailItem(PixieeIcons.Trash, "Delete", "Delete album", { onAction("Delete") })
     }
 }
 

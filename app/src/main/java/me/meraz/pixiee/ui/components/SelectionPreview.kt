@@ -185,7 +185,7 @@ fun SelectionPreview(
 }
 
 @Composable
-private fun ZoomablePhoto(photo: PreviewPhoto, isCurrent: Boolean, onZoomedChange: (Boolean) -> Unit) {
+internal fun ZoomablePhoto(photo: PreviewPhoto, isCurrent: Boolean, onZoomedChange: (Boolean) -> Unit) {
     val context = LocalContext.current
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
