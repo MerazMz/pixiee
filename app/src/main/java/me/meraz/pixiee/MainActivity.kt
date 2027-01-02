@@ -57,6 +57,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import me.meraz.pixiee.ui.screens.AlbumRequest
+import me.meraz.pixiee.ui.screens.AlbumDialogs
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -385,14 +389,16 @@ private fun PixieeApp(
     val gridColumns by viewModel.gridColumns.collectAsStateWithLifecycle()
     val albumGridColumns by viewModel.albumGridColumns.collectAsStateWithLifecycle()
     var albumsModalOpen by remember { mutableStateOf(false) }
-    var showingAllAlbums by remember { mutableStateOf(false) }
-    val albumsGridState = rememberLazyGridState()
+    var showingAllAlbums by rememberSaveable { mutableStateOf(false) }
+    val allGrid = rememberLazyGridState()
+    val essentialsGrid = rememberLazyGridState()
+    var albumRequest by remember { mutableStateOf<AlbumRequest?>(null) }
     var trashTargetCenter by remember { mutableStateOf<Offset?>(null) }
     var flyingTrash by remember { mutableStateOf<List<Pair<PhotoItem, Rect>>>(emptyList()) }
     var resolveTileBounds by remember { mutableStateOf<(Long) -> Rect?>({ null }) }
     var currentViewerItemId by remember { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(activeTab) {
+    LaunchedEffect(activeTab, selectedAlbumId) {
         if (activeTab != PixieeTab.Albums) {
             albumsModalOpen = false
         }
@@ -448,6 +454,9 @@ private fun PixieeApp(
     }
 
     val isViewerLocked = viewerSession?.lock is ViewerLock.Locked
+    if (!isViewerLocked) {
+        AlbumDialogs(viewModel, albumRequest, allAlbums, onOcclude) { albumRequest = null }
+    }
 
     val currentAlbumName = selectedAlbumId?.let { id ->
         allAlbums.firstOrNull { it.bucketId == id }?.name
@@ -502,6 +511,9 @@ private fun PixieeApp(
                                     .mapNotNull { (item, rect) -> rect?.let { item to it } }
                                     .take(12)
                             },
+                            onTransfer = { items, copy ->
+                                albumRequest = AlbumRequest(if (copy) "Copy" else "Move", items)
+                            },
                             onOcclude = onOcclude,
                             onLockSelected = viewModel::startScopedLock,
                             onCreateTempAlbum = { items, lifetime ->
@@ -520,6 +532,12 @@ private fun PixieeApp(
                 }
 
                 PixieeTab.Albums -> AlbumsScreen(
+                    gridState = if (showingAllAlbums) allGrid else essentialsGrid,
+                    active = activeTab == PixieeTab.Albums && viewerSession == null,
+                    onCreateAlbum = { albumRequest = AlbumRequest("Create", emptyList()) },
+                    onAlbumAction = { album, action ->
+                        albumRequest = AlbumRequest(action, viewModel.photosForAlbum(album.bucketId), album)
+                    },
                     albums = allAlbums,
                     tempAlbums = tempAlbums,
                     nowMs = nowMs,
@@ -541,8 +559,7 @@ private fun PixieeApp(
                         viewModel.toggleAlbumEssential(id, current)
                     },
                     onModalVisibleChange = { albumsModalOpen = it },
-                    getAlbumPhotos = viewModel::photosForAlbum,
-                    gridState = albumsGridState
+                    getAlbumPhotos = viewModel::photosForAlbum
                 )
 
                 PixieeTab.Trash -> if (trashUnlocked) {
@@ -752,12 +769,13 @@ private fun PixieeApp(
         if (viewerSession == null && previewItem != null) {
             TrashPreviewOverlay(
                 item = previewItem,
+                items = trashedItems,
                 onRestore = {
-                    viewModel.restoreTrashedItem(previewItem)
+                    viewModel.restoreItems(listOf(it))
                     viewModel.setTrashPreview(null)
                 },
                 onDeleteForever = {
-                    viewModel.deleteForever(previewItem)
+                    viewModel.deleteForever(it)
                     viewModel.setTrashPreview(null)
                 },
                 onDismiss = { viewModel.setTrashPreview(null) }

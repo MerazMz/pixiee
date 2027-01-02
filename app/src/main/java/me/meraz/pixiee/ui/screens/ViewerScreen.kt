@@ -600,6 +600,7 @@ private fun ZoomableSwipeablePhoto(
     var panOffset by remember(photo.id) { mutableStateOf(Offset.Zero) }
     var rotation by remember { mutableFloatStateOf(0f) }
     var aspect by remember { mutableFloatStateOf(1f) }
+    var bitmap by remember(request) { mutableStateOf<Bitmap?>(null) }
     val rotate by rememberUpdatedState(onRotate)
     val pull by rememberUpdatedState(onPull)
     val release by rememberUpdatedState(onRelease)
@@ -620,6 +621,7 @@ private fun ZoomableSwipeablePhoto(
         contentScale = ContentScale.Fit,
         onSuccess = { state ->
             (state.result.drawable as? BitmapDrawable)?.bitmap?.let {
+                bitmap = it
                 aspect = it.width.toFloat() / it.height
                 onImageReady(it)
             }
@@ -738,7 +740,7 @@ private fun ZoomableSwipeablePhoto(
                 scaleX = zoomScale * fit
                 scaleY = zoomScale * fit
             }
-            .photoDotGrid(photo.id, viewer = true) { aspect }
+            .photoRipple(photo.id, viewer = true) { bitmap }
     )
 }
 

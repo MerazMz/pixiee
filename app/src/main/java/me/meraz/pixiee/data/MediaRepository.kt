@@ -40,7 +40,8 @@ data class PhotoItem(
     val dateLabel: String,
     val isSdCard: Boolean = false,
     val isVideo: Boolean = false,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val folder: AlbumFolder? = null
 )
 
 data class AlbumSummary(
@@ -53,7 +54,8 @@ data class AlbumSummary(
     val hasCustomCover: Boolean = false,
     val isPinned: Boolean = false,
     val isHidden: Boolean = false,
-    val isEssential: Boolean = false
+    val isEssential: Boolean = false,
+    val folder: AlbumFolder? = null
 )
 
 data class TrashedItem(
@@ -281,7 +283,10 @@ class MediaRepository(context: Context) {
                         dateLabel = dateLabel,
                         isSdCard = isSdCard,
                         isVideo = isVideo,
-                        durationMs = durationMs
+                        durationMs = durationMs,
+                        folder = rel.takeIf { it.isNotBlank() }?.let {
+                            AlbumFolder(MediaStore.getVolumeName(volumeBase), it)
+                        }
                     )
                 )
             }
@@ -501,7 +506,8 @@ class MediaRepository(context: Context) {
             MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
-            MediaStore.MediaColumns.SIZE
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.VOLUME_NAME
         )
         val args = Bundle().apply {
             putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
@@ -516,8 +522,8 @@ class MediaRepository(context: Context) {
         }
         val nowSec = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis())
         val collections = listOf(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false
         )
         for ((collectionUri, isVideo) in collections) {
             val cursor = runCatching {
@@ -533,6 +539,7 @@ class MediaRepository(context: Context) {
                 val wCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
                 val hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
                 val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val volumeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.VOLUME_NAME)
                 while (c.moveToNext()) {
                     val id = c.getLong(idCol)
                     val name = c.getString(nameCol) ?: if (isVideo) "Video" else "Photo"
@@ -542,7 +549,14 @@ class MediaRepository(context: Context) {
                         TimeUnit.SECONDS.toDays(expSec - nowSec).toInt().coerceIn(1, 30)
                     } else 30
                     val takenMs = c.getLong(takenCol)
-                    val uri = ContentUris.withAppendedId(collectionUri, id)
+                    // The generic "external" URI resolves to internal storage on update, so restoring
+                    // an SD card item through it fails as a move between volumes.
+                    val volume = c.getString(volumeCol) ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
+                    val uri = ContentUris.withAppendedId(
+                        if (isVideo) MediaStore.Video.Media.getContentUri(volume)
+                        else MediaStore.Images.Media.getContentUri(volume),
+                        id
+                    )
                     val sortKey = if (expSec > 0L) expSec else modSec
                     result.add(
                         sortKey to TrashedItem(

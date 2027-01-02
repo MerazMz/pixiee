@@ -11,6 +11,7 @@
 - **Filmstrip:** tap or drag the thumbnails under a photo to move through the album.
 - **Twist to rotate:** turn a JPEG, PNG or WebP with two fingers. It saves without re-encoding the image.
 - **Albums:** hold and drag to reorder, pick covers, and pinch to change the grid size.
+- **Move and copy:** send selected photos to another album's folder, including on an SD card. Create, rename, merge or delete albums from their side menu.
 - **Guest lock:** hand over your phone showing only the photos you chose, with optional time limits.
 - **Void:** an encrypted private space for photos you want out of the gallery.
 - **Offline:** the app doesn't request internet permission, and has no ads, accounts or tracking.
