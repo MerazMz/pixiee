@@ -72,6 +72,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -79,7 +80,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -112,6 +115,7 @@ import me.meraz.pixiee.ui.components.LockPanel
 import me.meraz.pixiee.ui.components.PreviewPhoto
 import me.meraz.pixiee.ui.components.SelectionPreview
 import me.meraz.pixiee.ui.components.SelectionRail
+import me.meraz.pixiee.ui.components.formatVideoDuration
 import me.meraz.pixiee.ui.icons.PixieeIcons
 import me.meraz.pixiee.ui.rememberPixieeHaptics
 import me.meraz.pixiee.ui.theme.PixieeColors
@@ -143,7 +147,7 @@ private fun tileShapeForColumns(columns: Int): RoundedCornerShape = when {
 
 private sealed interface GalleryEntry {
     data class Month(val ym: YearMonth, val entryIndex: Int, val count: Int) : GalleryEntry
-    data class Header(val label: String) : GalleryEntry
+    data class Header(val ym: YearMonth, val label: String) : GalleryEntry
     data class Photo(val item: PhotoItem, val flatIndex: Int) : GalleryEntry
 }
 
@@ -156,12 +160,13 @@ fun GalleryHomeScreen(
     onSortModeChange: (SortMode) -> Unit,
     columns: Int,
     onColumnsChange: (Int) -> Unit,
-    onTrashSelected: (List<PhotoItem>) -> Unit,
+    onTrashSelected: (List<Pair<PhotoItem, Rect?>>) -> Unit,
     onTransfer: (List<PhotoItem>, Boolean) -> Unit,
     onLockSelected: (List<PhotoItem>) -> Unit,
     onCreateTempAlbum: (List<PhotoItem>, TempLifetime) -> Unit,
     onOpenAlbum: (Long) -> Unit,
-    onPhotoClick: (Int) -> Unit,
+    onPhotoClick: (Int, Rect?) -> Unit,
+    onRegisterBoundsResolver: ((Long) -> Rect?) -> Unit = {},
     onSelectionActiveChange: (Boolean) -> Unit,
     onOcclude: (List<PhotoItem>) -> Unit = {},
     modifier: Modifier = Modifier
@@ -174,29 +179,35 @@ fun GalleryHomeScreen(
         val today = LocalDate.now(zone)
         val yesterday = today.minusDays(1)
         val dayFormat = DateTimeFormatter.ofPattern("MMM d, yyyy")
+        val ymCache = HashMap<LocalDate, YearMonth>(128)
+        val labelCache = HashMap<LocalDate, String>(128)
         fun groupDate(p: PhotoItem): LocalDate =
             if (sortMode.byTaken) p.localDate else p.addedDate
-        fun dayLabel(d: LocalDate): String = when (d) {
-            today -> "Today"
-            yesterday -> "Yesterday"
-            else -> d.format(dayFormat)
+        fun cachedYm(d: LocalDate): YearMonth = ymCache.getOrPut(d) { YearMonth.from(d) }
+        fun dayLabel(d: LocalDate): String = labelCache.getOrPut(d) {
+            when (d) {
+                today -> "Today"
+                yesterday -> "Yesterday"
+                else -> d.format(dayFormat)
+            }
         }
 
         val list = ArrayList<GalleryEntry>(photos.size + 64)
         var lastYm: YearMonth? = null
         var lastLabel: String? = null
         val monthCounts = HashMap<YearMonth, Int>()
-        photos.forEach { monthCounts.merge(YearMonth.from(groupDate(it)), 1, Int::plus) }
+        photos.forEach { monthCounts.merge(cachedYm(groupDate(it)), 1, Int::plus) }
         photos.forEachIndexed { index, photo ->
-            val ym = YearMonth.from(groupDate(photo))
+            val date = groupDate(photo)
+            val ym = cachedYm(date)
             if (ym != lastYm) {
                 list.add(GalleryEntry.Month(ym, list.size, monthCounts[ym] ?: 0))
                 lastYm = ym
                 lastLabel = null
             }
-            val label = dayLabel(groupDate(photo))
+            val label = dayLabel(date)
             if (label != lastLabel) {
-                list.add(GalleryEntry.Header(label))
+                list.add(GalleryEntry.Header(ym, label))
                 lastLabel = label
             }
             list.add(GalleryEntry.Photo(photo, index))
@@ -283,6 +294,18 @@ fun GalleryHomeScreen(
     val padStartPx = with(density) { gridSidePadding.toPx() }
     val padTopPx = with(density) { 126.dp.toPx() }
     val edgeZonePx = with(density) { 136.dp.toPx() }
+    var gridOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    fun itemBoundsFor(photoId: Long): Rect? {
+        val info = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == photoId } ?: return null
+        val left = gridOrigin.x + padStartPx + info.offset.x
+        val top = gridOrigin.y + padTopPx + info.offset.y
+        return Rect(left, top, left + info.size.width, top + info.size.height)
+    }
+
+    LaunchedEffect(gridState, padStartPx, padTopPx) {
+        onRegisterBoundsResolver(::itemBoundsFor)
+    }
 
     fun updateCumulativeSelectionAt(pos: Offset) {
         val anchor = dragAnchorIndex
@@ -366,6 +389,7 @@ fun GalleryHomeScreen(
             columns = GridCells.Fixed(columns),
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { gridOrigin = it.positionInRoot() }
                 .pointerInput(Unit) {
                     // Two-finger pinch resizes the grid: exactly ONE step per pinch.
                     // Fingers apart (pinch out) = zoom in = fewer, bigger tiles.
@@ -444,7 +468,7 @@ fun GalleryHomeScreen(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 event.changes.forEach { change ->
-                                    if (change.pressed || change.positionChanged()) change.consume()
+                                    change.consume()
                                 }
                                 val change = event.changes.firstOrNull { it.pressed } ?: break
                                 dragPointerPos = change.position
@@ -495,10 +519,10 @@ fun GalleryHomeScreen(
 
             itemsIndexed(
                 items = entries,
-                key = { index, entry ->
+                key = { _, entry ->
                     when (entry) {
-                        is GalleryEntry.Month -> "m_${entry.ym}_${entry.entryIndex}"
-                        is GalleryEntry.Header -> "h_${entry.label}_$index"
+                        is GalleryEntry.Month -> "m_${entry.ym}"
+                        is GalleryEntry.Header -> "h_${entry.ym}_${entry.label}"
                         is GalleryEntry.Photo -> entry.item.id
                     }
                 },
@@ -566,10 +590,10 @@ fun GalleryHomeScreen(
                             isSelected = entry.item.id in selectedIds,
                             inSelection = inSelection,
                             modifier = Modifier.animateItem(
-                                fadeInSpec = null,
-                                placementSpec = GridResizeSpring,
-                                fadeOutSpec = null
-                            ),
+                                    fadeInSpec = null,
+                                    placementSpec = GridResizeSpring,
+                                    fadeOutSpec = null
+                                ),
                             onClick = {
                                 if (inSelection) {
                                     selectedIds = if (entry.item.id in selectedIds) {
@@ -578,7 +602,7 @@ fun GalleryHomeScreen(
                                         selectedIds + entry.item.id
                                     }
                                 } else {
-                                    onPhotoClick(entry.flatIndex)
+                                    onPhotoClick(entry.flatIndex, itemBoundsFor(entry.item.id))
                                 }
                             }
                         )
@@ -692,7 +716,7 @@ fun GalleryHomeScreen(
                 },
                 onShare = {
                     showLockMenu = false
-                    sharePhotos(context, selectedItems().map { it.uri })
+                    sharePhotos(context, selectedItems())
                 },
                 onLock = {
                     pixieeHaptics.selectConfirm()
@@ -706,8 +730,9 @@ fun GalleryHomeScreen(
                 },
                 onTrash = {
                     val targets = selectedItems()
+                    val withBounds = targets.map { it to itemBoundsFor(it.id) }
                     selectedIds = emptySet()
-                    if (targets.isNotEmpty()) onTrashSelected(targets)
+                    if (withBounds.isNotEmpty()) onTrashSelected(withBounds)
                 }
             )
         }
@@ -785,12 +810,20 @@ private fun gridEntryAt(
     return entries.getOrNull(info.index - headerOffset)
 }
 
-private fun sharePhotos(context: android.content.Context, uris: List<android.net.Uri>) {
-    if (uris.isEmpty()) return
+private fun sharePhotos(context: android.content.Context, items: List<PhotoItem>) {
+    if (items.isEmpty()) return
+    val uris = items.map { it.uri }
+    val hasImages = items.any { !it.isVideo }
+    val hasVideos = items.any { it.isVideo }
+    val mimeType = when {
+        hasImages && hasVideos -> "*/*"
+        hasVideos -> "video/*"
+        else -> "image/*"
+    }
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-        type = "image/*"
+        type = mimeType
         putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-        val clip = ClipData.newUri(context.contentResolver, "photos", uris.first())
+        val clip = ClipData.newUri(context.contentResolver, "media", uris.first())
         uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
         clipData = clip
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -926,6 +959,33 @@ fun PhotoGridTile(
                     .then(if (isSelected) Modifier.alpha(0.4f) else Modifier)
                     .photoRipple(photo.id) { bitmap }
             )
+        }
+
+        if (photo.isVideo && columns <= 5) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(if (columns >= 4) 5.dp else 7.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(PixieeColors.PillDark)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = PixieeIcons.Play,
+                    contentDescription = "Video",
+                    tint = PixieeColors.PureWhite,
+                    modifier = Modifier.size(10.dp)
+                )
+                if (photo.durationMs > 0L) {
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = formatVideoDuration(photo.durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PixieeColors.PureWhite
+                    )
+                }
+            }
         }
 
         if (inSelection) {

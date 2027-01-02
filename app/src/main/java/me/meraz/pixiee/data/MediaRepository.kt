@@ -11,6 +11,9 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
@@ -36,6 +39,8 @@ data class PhotoItem(
     val addedDate: LocalDate,
     val dateLabel: String,
     val isSdCard: Boolean = false,
+    val isVideo: Boolean = false,
+    val durationMs: Long = 0L,
     val folder: AlbumFolder? = null
 )
 
@@ -63,7 +68,8 @@ data class TrashedItem(
     val dateTakenMs: Long = 0L,
     val width: Int = 0,
     val height: Int = 0,
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    val isVideo: Boolean = false
 )
 
 class MediaRepository(context: Context) {
@@ -94,26 +100,55 @@ class MediaRepository(context: Context) {
         val scanRoots = ArrayList<Pair<File, Boolean>>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Every mounted external volume: internal primary + SD card / USB
+            // Every mounted external volume: internal primary + SD card / USB, queried in parallel
             val volumes = runCatching { MediaStore.getExternalVolumeNames(appContext) }
                 .getOrDefault(setOf(MediaStore.VOLUME_EXTERNAL_PRIMARY))
-            for (volume in volumes) {
-                val isSdCard = volume != MediaStore.VOLUME_EXTERNAL_PRIMARY
-                val volumeBase = MediaStore.Images.Media.getContentUri(volume)
-                val volumeRoot = resolveVolumeRoot(volume, isSdCard)
-                if (volumeRoot.exists()) scanRoots.add(volumeRoot to isSdCard)
-                queryVolume(
-                    volumeBase = volumeBase,
-                    isSdCard = isSdCard,
-                    volumeRoot = volumeRoot,
-                    zone = zone, today = today, yesterday = yesterday, formatter = formatter,
-                    out = result, indexedPaths = indexedPaths, usedIds = usedIds
-                )
+            val volumeResults = coroutineScope {
+                volumes.flatMap { volume ->
+                    val isSdCard = volume != MediaStore.VOLUME_EXTERNAL_PRIMARY
+                    val volumeRoot = resolveVolumeRoot(volume, isSdCard)
+                    if (volumeRoot.exists()) scanRoots.add(volumeRoot to isSdCard)
+                    listOf(false, true).map { isVideo ->
+                        async(Dispatchers.IO) {
+                            val items = ArrayList<PhotoItem>(1024)
+                            val paths = HashSet<String>(1024)
+                            val ids = HashSet<Long>(1024)
+                            val volumeBase = if (isVideo) {
+                                MediaStore.Video.Media.getContentUri(volume)
+                            } else {
+                                MediaStore.Images.Media.getContentUri(volume)
+                            }
+                            queryVolume(
+                                volumeBase = volumeBase,
+                                isVideo = isVideo,
+                                isSdCard = isSdCard,
+                                volumeRoot = volumeRoot,
+                                zone = zone, today = today, yesterday = yesterday, formatter = formatter,
+                                out = items, indexedPaths = paths, usedIds = ids
+                            )
+                            Triple(items, paths, ids)
+                        }
+                    }
+                }.awaitAll()
+            }
+            for ((items, paths, ids) in volumeResults) {
+                result.addAll(items)
+                indexedPaths.addAll(paths)
+                usedIds.addAll(ids)
             }
         } else {
             val primaryRoot = Environment.getExternalStorageDirectory()
             scanRoots.add(primaryRoot to false)
             queryLegacy(
+                volumeBase = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                isVideo = false,
+                primaryRoot = primaryRoot,
+                zone = zone, today = today, yesterday = yesterday, formatter = formatter,
+                out = result, indexedPaths = indexedPaths, usedIds = usedIds
+            )
+            queryLegacy(
+                volumeBase = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                isVideo = true,
                 primaryRoot = primaryRoot,
                 zone = zone, today = today, yesterday = yesterday, formatter = formatter,
                 out = result, indexedPaths = indexedPaths, usedIds = usedIds
@@ -159,6 +194,7 @@ class MediaRepository(context: Context) {
     /** API 29+: one query per storage volume, so internal + SD card are both covered. */
     private fun queryVolume(
         volumeBase: Uri,
+        isVideo: Boolean,
         isSdCard: Boolean,
         volumeRoot: File,
         zone: ZoneId,
@@ -169,45 +205,67 @@ class MediaRepository(context: Context) {
         indexedPaths: MutableSet<String>,
         usedIds: MutableSet<Long>
     ) {
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.BUCKET_ID,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT,
-            MediaStore.Images.Media.SIZE,
+        val baseCols = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+            MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.RELATIVE_PATH
         )
+        val projection = if (isVideo) baseCols + MediaStore.Video.Media.DURATION else baseCols
         val cursor = runCatching {
-            resolver.query(volumeBase, projection, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")
+            resolver.query(
+                volumeBase,
+                projection,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            )
         }.getOrNull() ?: return
         cursor.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val addedCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-            val takenCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-            val bucketIdCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-            val bucketNameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val wCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
-            val hCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
-            val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+            val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val addedCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            val takenCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+            val bucketIdCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)
+            val bucketNameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            val wCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+            val hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
+            val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val relCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+            val durCol = if (isVideo) c.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
             val rootPath = volumeRoot.absolutePath.trimEnd('/')
+            val dateLabelCache = HashMap<LocalDate, String>(128)
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
-                val name = c.getString(nameCol) ?: "Image"
+                val name = c.getString(nameCol) ?: if (isVideo) "Video" else "Image"
                 val addedSec = c.getLong(addedCol)
                 val takenMs = c.getLong(takenCol)
                 val epochMs = if (takenMs > 0L) takenMs else addedSec * 1000L
                 val localDate = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
                 val addedDate = Instant.ofEpochMilli(addedSec * 1000L).atZone(zone).toLocalDate()
                 val rel = c.getString(relCol) ?: ""
+                val bucketName = c.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Other"
+                val sizeBytes = c.getLong(sizeCol)
+                val w = c.getInt(wCol)
+                val h = c.getInt(hCol)
+                if (sizeBytes <= 0L || (!isVideo && w <= 0 && h <= 0) || isExcludedMedia(rel, bucketName)) continue
                 indexedPaths.add("$rootPath/$rel$name")
                 usedIds.add(id)
                 val uri = ContentUris.withAppendedId(volumeBase, id)
+                val durationMs = if (durCol >= 0) c.getLong(durCol).coerceAtLeast(0L) else 0L
+                val dateLabel = dateLabelCache.getOrPut(localDate) {
+                    when (localDate) {
+                        today -> "Today"
+                        yesterday -> "Yesterday"
+                        else -> localDate.format(formatter)
+                    }
+                }
                 out.add(
                     PhotoItem(
                         id = id,
@@ -216,18 +274,16 @@ class MediaRepository(context: Context) {
                         dateAddedSec = addedSec,
                         dateTakenMs = takenMs,
                         bucketId = c.getLong(bucketIdCol),
-                        bucketName = c.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Other",
-                        width = c.getInt(wCol),
-                        height = c.getInt(hCol),
-                        sizeBytes = c.getLong(sizeCol),
+                        bucketName = bucketName,
+                        width = w,
+                        height = h,
+                        sizeBytes = sizeBytes,
                         localDate = localDate,
                         addedDate = addedDate,
-                        dateLabel = when (localDate) {
-                            today -> "Today"
-                            yesterday -> "Yesterday"
-                            else -> localDate.format(formatter)
-                        },
+                        dateLabel = dateLabel,
                         isSdCard = isSdCard,
+                        isVideo = isVideo,
+                        durationMs = durationMs,
                         folder = rel.takeIf { it.isNotBlank() }?.let {
                             AlbumFolder(MediaStore.getVolumeName(volumeBase), it)
                         }
@@ -239,6 +295,8 @@ class MediaRepository(context: Context) {
 
     /** API 26-28: single external collection, SD card detected from the file path. */
     private fun queryLegacy(
+        volumeBase: Uri,
+        isVideo: Boolean,
         primaryRoot: File,
         zone: ZoneId,
         today: LocalDate,
@@ -248,49 +306,59 @@ class MediaRepository(context: Context) {
         indexedPaths: MutableSet<String>,
         usedIds: MutableSet<Long>
     ) {
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.BUCKET_ID,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.WIDTH,
-            MediaStore.Images.Media.HEIGHT,
-            MediaStore.Images.Media.SIZE,
+        val baseCols = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_TAKEN,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+            MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.DATA
         )
+        val projection = if (isVideo) baseCols + MediaStore.Video.Media.DURATION else baseCols
         val primaryPath = primaryRoot.absolutePath
         val cursor = runCatching {
             resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection, null, null,
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                volumeBase,
+                projection,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
             )
         }.getOrNull() ?: return
         cursor.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val addedCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-            val takenCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-            val bucketIdCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-            val bucketNameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val wCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
-            val hCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
-            val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+            val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val addedCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            val takenCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+            val bucketIdCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)
+            val bucketNameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            val wCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+            val hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
+            val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val dataCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+            val durCol = if (isVideo) c.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
-                val name = c.getString(nameCol) ?: "Image"
+                val name = c.getString(nameCol) ?: if (isVideo) "Video" else "Image"
                 val addedSec = c.getLong(addedCol)
                 val takenMs = c.getLong(takenCol)
                 val epochMs = if (takenMs > 0L) takenMs else addedSec * 1000L
                 val localDate = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
                 val addedDate = Instant.ofEpochMilli(addedSec * 1000L).atZone(zone).toLocalDate()
                 val dataPath = c.getString(dataCol)
+                val bucketName = c.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Other"
+                val sizeBytes = c.getLong(sizeCol)
+                val w = c.getInt(wCol)
+                val h = c.getInt(hCol)
+                if (sizeBytes <= 0L || (!isVideo && w <= 0 && h <= 0) || isExcludedMedia(dataPath, bucketName)) continue
                 if (dataPath != null) indexedPaths.add(dataPath)
                 usedIds.add(id)
-                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                val uri = ContentUris.withAppendedId(volumeBase, id)
+                val durationMs = if (durCol >= 0) c.getLong(durCol).coerceAtLeast(0L) else 0L
                 out.add(
                     PhotoItem(
                         id = id,
@@ -299,10 +367,10 @@ class MediaRepository(context: Context) {
                         dateAddedSec = addedSec,
                         dateTakenMs = takenMs,
                         bucketId = c.getLong(bucketIdCol),
-                        bucketName = c.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Other",
-                        width = c.getInt(wCol),
-                        height = c.getInt(hCol),
-                        sizeBytes = c.getLong(sizeCol),
+                        bucketName = bucketName,
+                        width = w,
+                        height = h,
+                        sizeBytes = sizeBytes,
                         localDate = localDate,
                         addedDate = addedDate,
                         dateLabel = when (localDate) {
@@ -310,7 +378,9 @@ class MediaRepository(context: Context) {
                             yesterday -> "Yesterday"
                             else -> localDate.format(formatter)
                         },
-                        isSdCard = dataPath != null && !dataPath.startsWith(primaryPath)
+                        isSdCard = dataPath != null && !dataPath.startsWith(primaryPath),
+                        isVideo = isVideo,
+                        durationMs = durationMs
                     )
                 )
             }
@@ -331,37 +401,39 @@ class MediaRepository(context: Context) {
         formatter: DateTimeFormatter
     ): List<PhotoItem> {
         val leftovers = ArrayList<PhotoItem>()
-        val stack = ArrayDeque<File>()
+        val stack = ArrayDeque<Pair<File, Boolean>>()
         for ((root, _) in roots) {
-            if (root.isDirectory && root.canRead()) stack.addLast(root)
+            if (root.isDirectory && root.canRead()) stack.addLast(root to false)
         }
         while (stack.isNotEmpty()) {
-            val dir = stack.removeLast()
-            if (dir.name.contains("Telegram", ignoreCase = true)) {
-            }
+            val (dir, inHiddenDir) = stack.removeLast()
             val children = try { dir.listFiles() } catch (_: Exception) { null } ?: continue
             for (child in children) {
                 val name = child.name
                 if (child.isDirectory) {
+                    val childHidden = inHiddenDir || name.startsWith(".")
                     when {
                         // App-private media (e.g. Telegram's Telegram Images/Video) lives
                         // under Android/data and Android/media — real media, so look inside.
                         name == "Android" -> {
                             for (sub in listOf("data", "media")) {
                                 val subDir = File(child, sub)
-                                if (subDir.isDirectory) stack.addLast(subDir)
+                                if (subDir.isDirectory) stack.addLast(subDir to childHidden)
                             }
                         }
-                        name in SKIP_DIRS -> Unit
+                        name in SKIP_DIRS || isExcludedFolderName(name) -> Unit
                         else -> {
                             val isSymlink = runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)
-                            if (!isSymlink) stack.addLast(child)
+                            if (!isSymlink) stack.addLast(child to childHidden)
                         }
                     }
                 } else {
-                    if (name.startsWith(".trashed-")) continue
+                    if (name.startsWith(".trashed-") || name.startsWith(".pending-")) continue
                     val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext !in IMAGE_EXTENSIONS) continue
+                    val isVideo = ext in VIDEO_EXTENSIONS
+                    if (!isVideo && ext !in IMAGE_EXTENSIONS) continue
+                    // Skip un-downloaded/ephemeral media in hidden dot-folders (e.g. WhatsApp .Statuses) or zero-byte files.
+                    if (inHiddenDir || name.startsWith(".") || child.length() <= 0L) continue
                     val path = child.absolutePath
                     if (path in indexedPaths) continue
                     val isSdCard = roots.any { (root, sd) ->
@@ -406,7 +478,8 @@ class MediaRepository(context: Context) {
                                 yesterday -> "Yesterday"
                                 else -> localDate.format(formatter)
                             },
-                            isSdCard = isSdCard
+                            isSdCard = isSdCard,
+                            isVideo = isVideo
                         )
                     )
                 }
@@ -448,51 +521,58 @@ class MediaRepository(context: Context) {
             )
         }
         val nowSec = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis())
-        val cursor = resolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            args,
-            null
-        ) ?: return@withContext emptyList()
-
-        cursor.use { c ->
-            val idCol = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val expCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_EXPIRES)
-            val modCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
-            val takenCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
-            val bucketCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-            val wCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
-            val hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
-            val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-            val volumeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.VOLUME_NAME)
-            while (c.moveToNext()) {
-                val id = c.getLong(idCol)
-                val name = c.getString(nameCol) ?: "Photo"
-                val expSec = c.getLong(expCol)
-                val modSec = c.getLong(modCol)
-                val days = if (expSec > nowSec) {
-                    TimeUnit.SECONDS.toDays(expSec - nowSec).toInt().coerceIn(1, 30)
-                } else 30
-                val takenMs = c.getLong(takenCol)
-                // The generic "external" URI resolves to internal storage on update, so restoring
-                // an SD card photo through it fails as a move between volumes.
-                val volume = c.getString(volumeCol) ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
-                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id)
-                val sortKey = if (expSec > 0L) expSec else modSec
-                result.add(
-                    sortKey to TrashedItem(
-                        id = id,
-                        uri = uri,
-                        displayName = name,
-                        daysRemaining = days,
-                        bucketName = c.getString(bucketCol),
-                        dateTakenMs = takenMs,
-                        width = c.getInt(wCol),
-                        height = c.getInt(hCol),
-                        sizeBytes = c.getLong(sizeCol)
+        val collections = listOf(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false
+        )
+        for ((collectionUri, isVideo) in collections) {
+            val cursor = runCatching {
+                resolver.query(collectionUri, projection, args, null)
+            }.getOrNull() ?: continue
+            cursor.use { c ->
+                val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val expCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_EXPIRES)
+                val modCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                val takenCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+                val bucketCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val wCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
+                val hCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
+                val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val volumeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.VOLUME_NAME)
+                while (c.moveToNext()) {
+                    val id = c.getLong(idCol)
+                    val name = c.getString(nameCol) ?: if (isVideo) "Video" else "Photo"
+                    val expSec = c.getLong(expCol)
+                    val modSec = c.getLong(modCol)
+                    val days = if (expSec > nowSec) {
+                        TimeUnit.SECONDS.toDays(expSec - nowSec).toInt().coerceIn(1, 30)
+                    } else 30
+                    val takenMs = c.getLong(takenCol)
+                    // The generic "external" URI resolves to internal storage on update, so restoring
+                    // an SD card item through it fails as a move between volumes.
+                    val volume = c.getString(volumeCol) ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
+                    val uri = ContentUris.withAppendedId(
+                        if (isVideo) MediaStore.Video.Media.getContentUri(volume)
+                        else MediaStore.Images.Media.getContentUri(volume),
+                        id
                     )
-                )
+                    val sortKey = if (expSec > 0L) expSec else modSec
+                    result.add(
+                        sortKey to TrashedItem(
+                            id = id,
+                            uri = uri,
+                            displayName = name,
+                            daysRemaining = days,
+                            bucketName = c.getString(bucketCol),
+                            dateTakenMs = takenMs,
+                            width = c.getInt(wCol),
+                            height = c.getInt(hCol),
+                            sizeBytes = c.getLong(sizeCol),
+                            isVideo = isVideo
+                        )
+                    )
+                }
             }
         }
         result.sortedByDescending { it.first }.map { it.second }
@@ -579,6 +659,9 @@ class MediaRepository(context: Context) {
         private val IMAGE_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "avif"
         )
+        private val VIDEO_EXTENSIONS = setOf(
+            "mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v"
+        )
         private val SKIP_DIRS = setOf(
             "lost+found", "LOST.DIR", "System Volume Information", "obb",
             "\$RECYCLE.BIN", ".thumbnails", ".Trash", ".Trash-1000",
@@ -586,5 +669,18 @@ class MediaRepository(context: Context) {
             "cache", "code_cache", "no_backup", "shared_prefs", "databases", "lib"
         )
         private const val SYNTH_BUCKET_BASE = Long.MIN_VALUE + 1L
+
+        private fun isExcludedFolderName(name: String): Boolean =
+            name.equals("WhatsApp Stickers", ignoreCase = true) ||
+                name.equals("Telegram Stickers", ignoreCase = true)
+
+        private fun isExcludedMedia(pathOrRel: String?, bucketName: String): Boolean {
+            if (isExcludedFolderName(bucketName)) return true
+            if (pathOrRel.isNullOrEmpty()) return false
+            return pathOrRel.startsWith(".") ||
+                pathOrRel.contains("/.") ||
+                pathOrRel.contains("WhatsApp Stickers", ignoreCase = true) ||
+                pathOrRel.contains("Telegram Stickers", ignoreCase = true)
+        }
     }
 }

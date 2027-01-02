@@ -1,5 +1,7 @@
 package me.meraz.pixiee.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -37,7 +39,14 @@ fun rememberTabPagerState(
         lastAlbumId.value = openAlbumId
         val page = activeTab.ordinal
         if (pager.currentPage == page && !pager.isScrollInProgress) return@LaunchedEffect
-        if (albumChanged) pager.scrollToPage(page) else pager.animateScrollToPage(page)
+        if (albumChanged) {
+            pager.scrollToPage(page)
+        } else {
+            pager.animateScrollToPage(
+                page = page,
+                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+            )
+        }
     }
 
     LaunchedEffect(pager) {

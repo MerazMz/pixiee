@@ -52,10 +52,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -192,7 +194,8 @@ fun FloatingBottomNavPill(
     trashCount: Int,
     onSelectTab: (PixieeTab) -> Unit,
     modifier: Modifier = Modifier,
-    onVoidSpace: () -> Unit = {}
+    onVoidSpace: () -> Unit = {},
+    onTrashTargetPositioned: (Offset) -> Unit = {}
 ) {
     val openVoid by rememberUpdatedState(onVoidSpace)
     val haptics = rememberPixieeHaptics()
@@ -317,7 +320,10 @@ fun FloatingBottomNavPill(
                 )
                 NavPillItem(
                     label = if (trashCount > 0) "Trash  $trashCount" else "Trash",
-                    modifier = Modifier.onGloballyPositioned { trash = it.boundsInParent() },
+                    modifier = Modifier.onGloballyPositioned {
+                        trash = it.boundsInParent()
+                        onTrashTargetPositioned(it.boundsInRoot().center)
+                    },
                     selected = activeTab == PixieeTab.Trash,
                     onClick = { onSelectTab(PixieeTab.Trash) }
                 )

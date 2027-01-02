@@ -92,10 +92,12 @@ import me.meraz.pixiee.ui.ViewerSession
 import me.meraz.pixiee.ui.components.FloatingUndoPill
 import me.meraz.pixiee.ui.components.MetadataSheet
 import me.meraz.pixiee.ui.components.PhotoFilmstrip
+import me.meraz.pixiee.ui.components.VideoPlayer
 import me.meraz.pixiee.ui.components.fileExtension
 import me.meraz.pixiee.ui.components.formatDateTime
 import me.meraz.pixiee.ui.components.formatFileSize
 import me.meraz.pixiee.ui.components.formatMegapixels
+import me.meraz.pixiee.ui.components.formatVideoDuration
 import me.meraz.pixiee.ui.icons.PixieeIcons
 import me.meraz.pixiee.ui.theme.PixieeColors
 
@@ -114,6 +116,7 @@ fun ViewerScreen(
     onLockCurrentPhoto: (PhotoItem) -> Unit,
     onRequestUnlock: () -> Unit,
     onDismiss: () -> Unit,
+    onCurrentItemChanged: (Long?) -> Unit = {},
     onOcclude: (PhotoItem) -> Unit = {}
 ) {
     val lockInfo = session.lock as? ViewerLock.Locked
@@ -164,6 +167,9 @@ fun ViewerScreen(
     val density = LocalDensity.current
     val dockY = WindowInsets.statusBars.getTop(density) + with(density) { 37.dp.toPx() }
     val currentItem = items.getOrNull(pagerState.currentPage)
+    LaunchedEffect(currentItem?.id) {
+        onCurrentItemChanged(currentItem?.id)
+    }
     val nextItem = items.getOrNull(pagerState.currentPage + 1) ?: items.getOrNull(pagerState.currentPage - 1)
     val latestSession by rememberUpdatedState(session)
     val latestQueued by rememberUpdatedState(lastTrashedPhoto)
@@ -254,7 +260,9 @@ fun ViewerScreen(
         snapshotFlow { pagerState.settledPage }.collect { center ->
             for (offset in intArrayOf(2, -2)) {
                 val neighbor = items.getOrNull(center + offset) ?: continue
-                context.imageLoader.enqueue(viewerRequest(context, neighbor))
+                if (!neighbor.isVideo) {
+                    context.imageLoader.enqueue(viewerRequest(context, neighbor))
+                }
             }
         }
     }
@@ -277,7 +285,28 @@ fun ViewerScreen(
             DisposableEffect(photo.id) {
                 onDispose { images.remove(photo.id) }
             }
-            key(PhotoRotations.version(photo.uri)) {
+            if (photo.isVideo) {
+                VideoPlayer(
+                    uri = photo.uri,
+                    isCurrent = page == pagerState.currentPage,
+                    controlsVisible = chromeVisible,
+                    gesturesLocked = isLocked,
+                    busy = { motion?.settling == true || savingRotation },
+                    onTap = { chromeVisible = !chromeVisible },
+                    onImageReady = { images[photo.id] = it },
+                    onPull = { dy ->
+                        if (motion?.restoring != (dy > 0f)) motion = begin(restore = dy > 0f)
+                        motion?.drag(abs(dy))
+                    },
+                    onRelease = { restore, commit, velocity ->
+                        if (motion != null) {
+                            finish(commit, velocity)
+                        } else if (commit && restore) {
+                            onSwipeDownRestore()
+                        }
+                    }
+                )
+            } else key(PhotoRotations.version(photo.uri)) {
                 ZoomableSwipeablePhoto(
                     photo = photo,
                     isCurrent = page == pagerState.currentPage,
@@ -395,14 +424,16 @@ fun ViewerScreen(
                         )
                     }
                     Spacer(Modifier.width(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !savingRotation) { currentItem?.let(onOcclude) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(PixieeIcons.Void, "Occlude", Modifier.size(21.dp), PixieeColors.White)
+                    if (currentItem?.isVideo != true) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !savingRotation) { currentItem?.let(onOcclude) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(PixieeIcons.Void, "Occlude", Modifier.size(21.dp), PixieeColors.White)
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -527,6 +558,9 @@ fun ViewerScreen(
                     }
                     if (infoPhoto.sizeBytes > 0) {
                         add("File size" to formatFileSize(infoPhoto.sizeBytes))
+                    }
+                    if (infoPhoto.isVideo && infoPhoto.durationMs > 0L) {
+                        add("Duration" to formatVideoDuration(infoPhoto.durationMs))
                     }
                     add("Format" to fileExtension(infoPhoto.displayName))
                 },

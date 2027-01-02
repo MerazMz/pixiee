@@ -12,6 +12,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.DataSource
 import coil.decode.ExifOrientationPolicy
+import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.fetch.DrawableResult
 import coil.fetch.FetchResult
@@ -42,14 +43,15 @@ class PixieeApplication : Application(), ImageLoaderFactory {
             .bitmapFactoryExifOrientationPolicy(ExifOrientationPolicy.RESPECT_ALL)
             .components {
                 add(MediaThumbnailFetcher.Factory(this@PixieeApplication))
+                add(VideoFrameDecoder.Factory())
             }
             // Prevent dozens of simultaneous Binder IPC thumbnail loads from choking
             // the CPU and MediaProvider during fast flings.
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(3))
-            .decoderDispatcher(Dispatchers.Default.limitedParallelism(2))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(6))
+            .decoderDispatcher(Dispatchers.Default.limitedParallelism(4))
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.18)
+                    .maxSizePercent(0.22)
                     .build()
             }
             .diskCache {
