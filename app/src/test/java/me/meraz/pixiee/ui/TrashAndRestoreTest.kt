@@ -44,6 +44,28 @@ class TrashAndRestoreTest {
     }
 
     @Test
+    fun `back from an album returns to the albums tab`() {
+        viewModel.selectTab(PixieeTab.Albums)
+        viewModel.openAlbum(1)
+        assertEquals(PixieeTab.Gallery, viewModel.activeTab.value)
+        assertTrue(viewModel.handleSystemBack())
+        assertNull(viewModel.selectedAlbumId.value)
+        assertEquals(PixieeTab.Albums, viewModel.activeTab.value)
+    }
+
+    @Test
+    fun `restoring the displayed pending photo leaves other photos queued`() {
+        viewModel.trashItems(photos)
+        val target = photos[1]
+        val preview = me.meraz.pixiee.data.TrashedItem(
+            target.id, target.uri, target.displayName, daysRemaining = 30, isPendingLocal = true
+        )
+        viewModel.restoreItems(listOf(preview))
+        assertEquals(listOf(1L, 3L), viewModel.pendingQueue.value.map { it.id })
+        assertEquals(2, viewModel.undoBanner.value?.stackSize)
+    }
+
+    @Test
     fun `swiping down brings back the photo just trashed`() {
         viewModel.openViewer(photos, 1, "Pixiee")
         viewModel.trashPhotoFromViewer(photos[1])

@@ -8,11 +8,16 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import me.meraz.pixiee.ui.screens.MoveIcon
+import me.meraz.pixiee.ui.screens.CopyIcon
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,6 +64,8 @@ import kotlin.math.roundToInt
 private val RailShape = RoundedCornerShape(28.dp)
 private val RailItemShape = RoundedCornerShape(22.dp)
 
+internal fun railCountLabel(count: Int) = if (count > 9999) "9999+" else "$count"
+
 /** Actions for the selected photos: clear, select all, share, lock, then trash set apart. */
 @Composable
 fun SelectionRail(
@@ -68,11 +75,28 @@ fun SelectionRail(
     onClear: () -> Unit,
     onToggleAll: () -> Unit,
     onShare: () -> Unit,
+    onTransfer: (Boolean) -> Unit,
     onLock: () -> Unit,
     onOcclude: () -> Unit,
     onTrash: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    ActionRail(modifier) {
+        RailItem(PixieeIcons.Close, railCountLabel(count), "Clear selection, $count selected", onClear)
+        RailItem(PixieeIcons.Check, "All", if (allSelected) "Select none" else "Select all", onToggleAll, active = allSelected)
+        RailItem(PixieeIcons.Share, "Share", "Share selected", onShare)
+        RailItem(MoveIcon, "Move", "Move to album", { onTransfer(false) })
+        RailItem(CopyIcon, "Copy", "Copy to album", { onTransfer(true) })
+        RailItem(PixieeIcons.Lock, "Lock", "Lock options", onLock, active = lockMenuOpen)
+        RailItem(PixieeIcons.Void, "Occlude", "Occlude selected photos", onOcclude)
+        RailDivider()
+        RailItem(PixieeIcons.Trash, "Trash", "Trash selected", onTrash)
+    }
+}
+
+/** The slim sidebar shared by photo and album selection. */
+@Composable
+internal fun ActionRail(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = modifier,
         shape = RailShape,
@@ -80,28 +104,26 @@ fun SelectionRail(
         shadowElevation = 12.dp
     ) {
         Column(
-            modifier = Modifier.padding(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            RailItem(PixieeIcons.Close, if (count > 9999) "9999+" else "$count", "Clear selection, $count selected", onClear)
-            RailItem(PixieeIcons.Check, "All", if (allSelected) "Select none" else "Select all", onToggleAll, active = allSelected)
-            RailItem(PixieeIcons.Share, "Share", "Share selected", onShare)
-            RailItem(PixieeIcons.Lock, "Lock", "Lock options", onLock, active = lockMenuOpen)
-            RailItem(PixieeIcons.Void, "Occlude", "Occlude selected photos", onOcclude)
-            Box(
-                Modifier
-                    .padding(vertical = 3.dp)
-                    .width(24.dp)
-                    .height(1.dp)
-                    .background(PixieeColors.Subtle)
-            )
-            RailItem(PixieeIcons.Trash, "Trash", "Trash selected", onTrash)
-        }
+            modifier = Modifier.padding(4.dp).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            content = content
+        )
     }
 }
 
 @Composable
-private fun RailItem(
+internal fun RailDivider() {
+    Box(
+        Modifier
+            .padding(vertical = 3.dp)
+            .width(24.dp)
+            .height(1.dp)
+            .background(PixieeColors.Subtle)
+    )
+}
+
+@Composable
+internal fun RailItem(
     icon: ImageVector,
     label: String,
     description: String,

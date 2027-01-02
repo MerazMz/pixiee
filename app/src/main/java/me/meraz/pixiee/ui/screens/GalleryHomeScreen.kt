@@ -2,6 +2,8 @@ package me.meraz.pixiee.ui.screens
 
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -155,6 +157,7 @@ fun GalleryHomeScreen(
     columns: Int,
     onColumnsChange: (Int) -> Unit,
     onTrashSelected: (List<PhotoItem>) -> Unit,
+    onTransfer: (List<PhotoItem>, Boolean) -> Unit,
     onLockSelected: (List<PhotoItem>) -> Unit,
     onCreateTempAlbum: (List<PhotoItem>, TempLifetime) -> Unit,
     onOpenAlbum: (Long) -> Unit,
@@ -673,6 +676,12 @@ fun GalleryHomeScreen(
                 count = railCount,
                 allSelected = selectedIds.size >= photos.size,
                 lockMenuOpen = showLockMenu,
+                onTransfer = { copy ->
+                    val targets = selectedItems()
+                    showLockMenu = false
+                    selectedIds = emptySet()
+                    if (targets.isNotEmpty()) onTransfer(targets, copy)
+                },
                 onClear = { selectedIds = emptySet() },
                 onToggleAll = {
                     selectedIds = if (selectedIds.size >= photos.size) {
@@ -903,17 +912,19 @@ fun PhotoGridTile(
             .aspectRatio(1f)
             .clip(shape)
             .background(PixieeColors.Surface)
-            .photoDotGrid(photo.id)
             .clickable(onClick = onClick)
     ) {
         key(PhotoRotations.version(photo.uri)) {
+            var bitmap by remember(request) { mutableStateOf<Bitmap?>(null) }
             AsyncImage(
                 model = request,
                 contentDescription = photo.displayName,
                 contentScale = ContentScale.Crop,
+                onSuccess = { bitmap = (it.result.drawable as? BitmapDrawable)?.bitmap },
                 modifier = Modifier
                     .matchParentSize()
                     .then(if (isSelected) Modifier.alpha(0.4f) else Modifier)
+                    .photoRipple(photo.id) { bitmap }
             )
         }
 

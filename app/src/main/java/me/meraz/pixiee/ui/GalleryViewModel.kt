@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -22,6 +23,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.meraz.pixiee.data.AlbumSummary
+import me.meraz.pixiee.data.AlbumFolder
+import me.meraz.pixiee.data.transferPhotos
+import me.meraz.pixiee.data.validAlbumName
 import me.meraz.pixiee.data.MediaRepository
 import me.meraz.pixiee.data.PhotoItem
 import me.meraz.pixiee.data.TrashedItem
@@ -697,7 +701,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 hasCustomCover = customMatch != null,
                 isPinned = bucketId in pinnedIds,
                 isHidden = bucketId in hiddenIds,
-                isEssential = bucketId in effectiveEssentialIds
+                    isEssential = bucketId in effectiveEssentialIds,
+                    folder = items.first().folder?.takeIf { folder -> items.all { it.folder == folder } }
             )
         }
             .sortedWith(
@@ -708,7 +713,55 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             .toList()
     }
 
-    val allAlbums: StateFlow<List<AlbumSummary>> = combine(defaultAlbums, albumOrder) { albums, order ->
+    // MediaStore has no row for an empty folder. Keep a destination until its first import.
+    private val emptyAlbums = MutableStateFlow(prefs.getStringSet("empty_albums", null).orEmpty())
+    private val _albumProgress = MutableStateFlow<String?>(null)
+    val albumProgress = _albumProgress.asStateFlow()
+    private val _albumResult = MutableStateFlow<String?>(null)
+    val albumResult = _albumResult.asStateFlow()
+    fun clearAlbumResult() { _albumResult.value = null }
+
+    fun editEmptyAlbum(old: String?, name: String?) {
+        val remaining = old?.let { emptyAlbums.value - it } ?: emptyAlbums.value
+        if (name != null && (!validAlbumName(name) || remaining.any { it.equals(name, true) })) return
+        val updated = if (name == null) remaining else remaining + name
+        prefs.edit().putStringSet("empty_albums", updated).apply()
+        emptyAlbums.value = updated
+    }
+
+    fun transfer(items: List<PhotoItem>, destination: AlbumFolder, copy: Boolean, emptyName: String?) {
+        if (Build.VERSION.SDK_INT < 29 || _albumProgress.value != null || items.isEmpty()) return
+        if (items.any { it.id in _pendingTrash.value || it.folder == null ||
+                (!copy && it.folder.volume != destination.volume) }) {
+            _albumResult.value = "Selection changed or unavailable. Select the photos again."
+            return
+        }
+        viewModelScope.launch {
+            val verb = if (copy) "Copying" else "Moving"
+            _albumProgress.value = "$verb 0 of ${items.size}"
+            try {
+                val count = getApplication<Application>().contentResolver.transferPhotos(items, destination, copy) {
+                    _albumProgress.value = "$verb $it of ${items.size}"
+                }
+                if (count > 0 && emptyName != null) editEmptyAlbum(emptyName, null)
+                val done = if (copy) "Copied" else "Moved"
+                _albumResult.value = "$done $count of ${items.size} to ${destination.path}" +
+                    if (count == items.size) "" else ". Stopped. Check storage space and folder permissions."
+                refreshMedia()
+            } finally {
+                _albumProgress.value = null
+            }
+        }
+    }
+
+    val allAlbums: StateFlow<List<AlbumSummary>> = combine(defaultAlbums, albumOrder, emptyAlbums) { indexed, order, empty ->
+        val albums = indexed + empty.filter { name -> indexed.none { it.name.equals(name, true) } }.map { name ->
+            AlbumSummary(
+                bucketId = java.util.UUID.nameUUIDFromBytes(name.toByteArray()).mostSignificantBits or Long.MIN_VALUE,
+                name = name, coverUri = Uri.EMPTY, count = 0,
+                folder = AlbumFolder("external_primary", "Pictures/$name/")
+            )
+        }
         if (order.isEmpty()) albums else {
             val ranks = order.withIndex().associate { it.value to it.index }
             albums.sortedBy { ranks[it.bucketId] ?: Int.MAX_VALUE }
@@ -918,7 +971,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun restorePendingItems(ids: Set<Long>, animateEntrance: Boolean = true) {
         if (ids.isEmpty()) return
         val restoredItems = _undoStack.value.filter { it.id in ids }
-        if (restoredItems.isEmpty()) return
+        if (restoredItems.isEmpty()) {
+            // Already flushed from the undo queue, e.g. when Android's trash prompt was declined.
+            _pendingTrash.value = _pendingTrash.value - ids
+            _pendingCommitIds.value = _pendingCommitIds.value - ids
+            return
+        }
 
         val remaining = _undoStack.value.filterNot { it.id in ids }
         _undoStack.value = remaining
@@ -1040,8 +1098,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteForever(item: TrashedItem) {
         if (item.isPendingLocal) {
-            _pendingTrash.value = _pendingTrash.value - item.id
-            _pendingCommitIds.value = _pendingCommitIds.value - item.id
+            dropPendingItems(setOf(item.id))
         }
         viewModelScope.launch {
             if (repo.deleteDirectly(item.uri)) {
