@@ -290,7 +290,21 @@ fun ViewerScreen(
                     uri = photo.uri,
                     isCurrent = page == pagerState.currentPage,
                     controlsVisible = chromeVisible,
-                    onTap = { chromeVisible = !chromeVisible }
+                    gesturesLocked = isLocked,
+                    busy = { motion?.settling == true || savingRotation },
+                    onTap = { chromeVisible = !chromeVisible },
+                    onImageReady = { images[photo.id] = it },
+                    onPull = { dy ->
+                        if (motion?.restoring != (dy > 0f)) motion = begin(restore = dy > 0f)
+                        motion?.drag(abs(dy))
+                    },
+                    onRelease = { restore, commit, velocity ->
+                        if (motion != null) {
+                            finish(commit, velocity)
+                        } else if (commit && restore) {
+                            onSwipeDownRestore()
+                        }
+                    }
                 )
             } else key(PhotoRotations.version(photo.uri)) {
                 ZoomableSwipeablePhoto(
@@ -342,17 +356,9 @@ fun ViewerScreen(
                 exit = fadeOut(tween(110)) + scaleOut(tween(110), targetScale = 0.86f),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp)
             ) {
-                Box(
-                    Modifier.size(42.dp).background(PixieeColors.SurfaceElevated, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (restore) PixieeIcons.Restore else PixieeIcons.Trash,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp),
-                        tint = PixieeColors.White
-                    )
-                }
+                val animation = motion?.takeIf { it.restoring == restore }
+                val dock = remember { animation }
+                GenieOrb(restore) { (animation ?: dock)?.fold ?: 0f }
             }
         }
 
@@ -732,6 +738,7 @@ private fun ZoomableSwipeablePhoto(
                 scaleX = zoomScale * fit
                 scaleY = zoomScale * fit
             }
+            .photoDotGrid(photo.id, viewer = true) { aspect }
     )
 }
 

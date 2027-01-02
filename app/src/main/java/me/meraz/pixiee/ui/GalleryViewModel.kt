@@ -885,7 +885,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
         _pendingTrash.value = _pendingTrash.value + (item.id to item)
         _pendingCommitIds.value = _pendingCommitIds.value + item.id
-        commitPendingTrashIfNeeded()
+        val nextStack = _undoStack.value + item
+        _undoStack.value = nextStack
+        _undoBanner.value = UndoBannerState(item = item, stackSize = nextStack.size)
     }
 
     fun undoLastTrash() {
@@ -893,12 +895,14 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         restorePendingItems(setOf(item.id), animateEntrance = true)
     }
 
-    /** Batch-trash selected items directly to Trash without showing the undo banner. */
+    /** Batch-trash selected photos straight into the undo queue. */
     fun trashItems(targets: List<PhotoItem>) {
         if (targets.isEmpty()) return
         _pendingTrash.value = _pendingTrash.value + targets.associate { it.id to it }
         _pendingCommitIds.value = _pendingCommitIds.value + targets.map { it.id }.toSet()
-        commitPendingTrashIfNeeded()
+        val nextStack = _undoStack.value + targets
+        _undoStack.value = nextStack
+        _undoBanner.value = UndoBannerState(item = targets.last(), stackSize = nextStack.size)
     }
 
     fun swipeDownRestore() {

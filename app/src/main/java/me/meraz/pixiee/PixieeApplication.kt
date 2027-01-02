@@ -51,7 +51,7 @@ class PixieeApplication : Application(), ImageLoaderFactory {
             .decoderDispatcher(Dispatchers.Default.limitedParallelism(4))
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.18)
+                    .maxSizePercent(0.22)
                     .build()
             }
             .diskCache {

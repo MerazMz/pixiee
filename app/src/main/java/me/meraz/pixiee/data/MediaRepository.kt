@@ -217,7 +217,13 @@ class MediaRepository(context: Context) {
         )
         val projection = if (isVideo) baseCols + MediaStore.Video.Media.DURATION else baseCols
         val cursor = runCatching {
-            resolver.query(volumeBase, projection, null, null, "${MediaStore.MediaColumns.DATE_ADDED} DESC")
+            resolver.query(
+                volumeBase,
+                projection,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            )
         }.getOrNull() ?: return
         cursor.use { c ->
             val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
@@ -243,7 +249,10 @@ class MediaRepository(context: Context) {
                 val addedDate = Instant.ofEpochMilli(addedSec * 1000L).atZone(zone).toLocalDate()
                 val rel = c.getString(relCol) ?: ""
                 val bucketName = c.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Other"
-                if (isExcludedMedia(rel, bucketName)) continue
+                val sizeBytes = c.getLong(sizeCol)
+                val w = c.getInt(wCol)
+                val h = c.getInt(hCol)
+                if (sizeBytes <= 0L || (!isVideo && w <= 0 && h <= 0) || isExcludedMedia(rel, bucketName)) continue
                 indexedPaths.add("$rootPath/$rel$name")
                 usedIds.add(id)
                 val uri = ContentUris.withAppendedId(volumeBase, id)
@@ -264,9 +273,9 @@ class MediaRepository(context: Context) {
                         dateTakenMs = takenMs,
                         bucketId = c.getLong(bucketIdCol),
                         bucketName = bucketName,
-                        width = c.getInt(wCol),
-                        height = c.getInt(hCol),
-                        sizeBytes = c.getLong(sizeCol),
+                        width = w,
+                        height = h,
+                        sizeBytes = sizeBytes,
                         localDate = localDate,
                         addedDate = addedDate,
                         dateLabel = dateLabel,
@@ -309,7 +318,9 @@ class MediaRepository(context: Context) {
         val cursor = runCatching {
             resolver.query(
                 volumeBase,
-                projection, null, null,
+                projection,
+                "${MediaStore.MediaColumns.SIZE} > 0",
+                null,
                 "${MediaStore.MediaColumns.DATE_ADDED} DESC"
             )
         }.getOrNull() ?: return
@@ -335,7 +346,10 @@ class MediaRepository(context: Context) {
                 val addedDate = Instant.ofEpochMilli(addedSec * 1000L).atZone(zone).toLocalDate()
                 val dataPath = c.getString(dataCol)
                 val bucketName = c.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Other"
-                if (isExcludedMedia(dataPath, bucketName)) continue
+                val sizeBytes = c.getLong(sizeCol)
+                val w = c.getInt(wCol)
+                val h = c.getInt(hCol)
+                if (sizeBytes <= 0L || (!isVideo && w <= 0 && h <= 0) || isExcludedMedia(dataPath, bucketName)) continue
                 if (dataPath != null) indexedPaths.add(dataPath)
                 usedIds.add(id)
                 val uri = ContentUris.withAppendedId(volumeBase, id)
@@ -349,9 +363,9 @@ class MediaRepository(context: Context) {
                         dateTakenMs = takenMs,
                         bucketId = c.getLong(bucketIdCol),
                         bucketName = bucketName,
-                        width = c.getInt(wCol),
-                        height = c.getInt(hCol),
-                        sizeBytes = c.getLong(sizeCol),
+                        width = w,
+                        height = h,
+                        sizeBytes = sizeBytes,
                         localDate = localDate,
                         addedDate = addedDate,
                         dateLabel = when (localDate) {
@@ -414,7 +428,7 @@ class MediaRepository(context: Context) {
                     val isVideo = ext in VIDEO_EXTENSIONS
                     if (!isVideo && ext !in IMAGE_EXTENSIONS) continue
                     // Skip un-downloaded/ephemeral media in hidden dot-folders (e.g. WhatsApp .Statuses) or zero-byte files.
-                    if (inHiddenDir || name.startsWith(".") || (isVideo && child.length() <= 0L)) continue
+                    if (inHiddenDir || name.startsWith(".") || child.length() <= 0L) continue
                     val path = child.absolutePath
                     if (path in indexedPaths) continue
                     val isSdCard = roots.any { (root, sd) ->

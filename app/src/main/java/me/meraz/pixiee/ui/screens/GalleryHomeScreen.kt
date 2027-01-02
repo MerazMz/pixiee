@@ -176,27 +176,33 @@ fun GalleryHomeScreen(
         val today = LocalDate.now(zone)
         val yesterday = today.minusDays(1)
         val dayFormat = DateTimeFormatter.ofPattern("MMM d, yyyy")
+        val ymCache = HashMap<LocalDate, YearMonth>(128)
+        val labelCache = HashMap<LocalDate, String>(128)
         fun groupDate(p: PhotoItem): LocalDate =
             if (sortMode.byTaken) p.localDate else p.addedDate
-        fun dayLabel(d: LocalDate): String = when (d) {
-            today -> "Today"
-            yesterday -> "Yesterday"
-            else -> d.format(dayFormat)
+        fun cachedYm(d: LocalDate): YearMonth = ymCache.getOrPut(d) { YearMonth.from(d) }
+        fun dayLabel(d: LocalDate): String = labelCache.getOrPut(d) {
+            when (d) {
+                today -> "Today"
+                yesterday -> "Yesterday"
+                else -> d.format(dayFormat)
+            }
         }
 
         val list = ArrayList<GalleryEntry>(photos.size + 64)
         var lastYm: YearMonth? = null
         var lastLabel: String? = null
         val monthCounts = HashMap<YearMonth, Int>()
-        photos.forEach { monthCounts.merge(YearMonth.from(groupDate(it)), 1, Int::plus) }
+        photos.forEach { monthCounts.merge(cachedYm(groupDate(it)), 1, Int::plus) }
         photos.forEachIndexed { index, photo ->
-            val ym = YearMonth.from(groupDate(photo))
+            val date = groupDate(photo)
+            val ym = cachedYm(date)
             if (ym != lastYm) {
                 list.add(GalleryEntry.Month(ym, list.size, monthCounts[ym] ?: 0))
                 lastYm = ym
                 lastLabel = null
             }
-            val label = dayLabel(groupDate(photo))
+            val label = dayLabel(date)
             if (label != lastLabel) {
                 list.add(GalleryEntry.Header(ym, label))
                 lastLabel = label
@@ -930,6 +936,7 @@ fun PhotoGridTile(
             .aspectRatio(1f)
             .clip(shape)
             .background(PixieeColors.Surface)
+            .photoDotGrid(photo.id)
             .clickable(onClick = onClick)
     ) {
         key(PhotoRotations.version(photo.uri)) {

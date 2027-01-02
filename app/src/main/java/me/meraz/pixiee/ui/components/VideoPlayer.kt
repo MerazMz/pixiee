@@ -17,6 +17,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -57,7 +59,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
@@ -77,6 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import me.meraz.pixiee.ui.icons.PixieeIcons
 import me.meraz.pixiee.ui.theme.PixieeColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val SEEK_STEP_MS = 10_000L
@@ -101,7 +106,12 @@ fun VideoPlayer(
     isCurrent: Boolean,
     controlsVisible: Boolean,
     onTap: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    gesturesLocked: Boolean = false,
+    busy: () -> Boolean = { false },
+    onImageReady: (Bitmap) -> Unit = {},
+    onPull: (Float) -> Unit = {},
+    onRelease: (restore: Boolean, commit: Boolean, velocity: Float) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -120,6 +130,8 @@ fun VideoPlayer(
     var isScrubbing by remember(uri) { mutableStateOf(false) }
     var wasPlayingBeforeScrub by remember(uri) { mutableStateOf(false) }
     var scrubPositionMs by remember(uri) { mutableLongStateOf(0L) }
+    var pendingSeekTargetMs by remember(uri) { mutableStateOf<Long?>(null) }
+    var pendingSeekSetAtWallMs by remember(uri) { mutableLongStateOf(0L) }
     var seekInFlight by remember(uri) { mutableStateOf(false) }
     var volume by remember(uri) { mutableFloatStateOf(1f) }
     var showVolumeSlider by remember(uri) { mutableStateOf(false) }
@@ -145,6 +157,18 @@ fun VideoPlayer(
 
             override fun onRenderedFirstFrame() {
                 seekInFlight = false
+                pendingSeekTargetMs = null
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    seekInFlight = false
+                    pendingSeekTargetMs = null
+                }
             }
         }
         player.addListener(listener)
@@ -176,7 +200,13 @@ fun VideoPlayer(
 
     LaunchedEffect(isPlaying, isCurrent, isScrubbing, player) {
         while (isCurrent && isPlaying && !isScrubbing) {
-            positionMs = player.currentPosition.coerceAtLeast(0L)
+            val pending = pendingSeekTargetMs
+            val timedOut = pending != null &&
+                (android.os.SystemClock.uptimeMillis() - pendingSeekSetAtWallMs > 400L)
+            if (pending == null || timedOut) {
+                pendingSeekTargetMs = null
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+            }
             val dur = player.duration
             if (dur > 0L) durationMs = dur
             delay(50L)
@@ -234,6 +264,25 @@ fun VideoPlayer(
         }
     }
 
+    // Provide a representative video frame bitmap so PhotoGenie swipe-up/down animations work on videos.
+    LaunchedEffect(uri, isCurrent) {
+        if (!isCurrent) return@LaunchedEffect
+        val frameBitmap = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        if (frameBitmap != null && !frameBitmap.isRecycled) {
+            onImageReady(frameBitmap)
+        }
+    }
+
     fun startScrub(initialMs: Long) {
         if (!isScrubbing) {
             wasPlayingBeforeScrub = player.isPlaying
@@ -247,6 +296,8 @@ fun VideoPlayer(
     fun finishScrub() {
         if (!isScrubbing) return
         seekInFlight = false
+        pendingSeekTargetMs = scrubPositionMs
+        pendingSeekSetAtWallMs = android.os.SystemClock.uptimeMillis()
         player.seekTo(scrubPositionMs)
         positionMs = scrubPositionMs
         isScrubbing = false
@@ -258,6 +309,8 @@ fun VideoPlayer(
     fun seekBy(deltaMs: Long) {
         val dur = player.duration.takeIf { it > 0L } ?: durationMs
         val target = (player.currentPosition + deltaMs).coerceIn(0L, dur.coerceAtLeast(0L))
+        pendingSeekTargetMs = target
+        pendingSeekSetAtWallMs = android.os.SystemClock.uptimeMillis()
         player.seekTo(target)
         positionMs = target
     }
@@ -278,6 +331,56 @@ fun VideoPlayer(
             .fillMaxSize()
             .pointerInput(uri) {
                 detectTapGestures(onTap = { onTap() })
+            }
+            .pointerInput(uri, gesturesLocked) {
+                val fling = 650.dp.toPx()
+                val trashThreshold = 128.dp.toPx()
+                val restoreThreshold = 88.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (gesturesLocked || busy()) return@awaitEachGesture
+                    val span = (size.height * 0.55f).coerceIn(260.dp.toPx(), 480.dp.toPx())
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    var vertical = false
+                    var dy = 0f
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val fingers = event.changes.count { it.pressed }
+                            if (fingers == 0) {
+                                val up = event.changes.firstOrNull { it.changedToUp() }
+                                    ?: return@awaitEachGesture
+                                tracker.addPosition(up.uptimeMillis, up.position)
+                                break
+                            }
+                            if (fingers > 1) return@awaitEachGesture
+                            val change = event.changes.first()
+                            if (change.isConsumed || busy()) return@awaitEachGesture
+                            val delta = change.position - down.position
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            if (!vertical) {
+                                if (maxOf(abs(delta.x), abs(delta.y)) <= viewConfiguration.touchSlop) continue
+                                if (abs(delta.y) <= abs(delta.x) * 1.15f) return@awaitEachGesture
+                                vertical = true
+                                player.pause()
+                            }
+                            change.consume()
+                            dy = delta.y
+                            onPull(dy / span)
+                        }
+                        if (vertical) {
+                            val restore = dy > 0f
+                            val speed = tracker.calculateVelocity().y * (if (restore) 1f else -1f)
+                            val threshold = if (restore) restoreThreshold else trashThreshold
+                            val commit = speed >= fling || (abs(dy) >= threshold && speed > -fling)
+                            vertical = false
+                            onRelease(restore, commit, speed / span)
+                        }
+                    } finally {
+                        if (vertical) onRelease(dy > 0f, false, 0f)
+                    }
+                }
             }
     ) {
         AndroidView(
@@ -436,7 +539,14 @@ fun VideoPlayer(
                                     .background(PixieeColors.SurfaceElevated)
                                     .pointerInput(maxDur) {
                                         detectTapGestures(
-                                            onTap = { framesExpanded = false }
+                                            onTap = { offset ->
+                                                val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                val targetMs = (frac * maxDur).toLong()
+                                                pendingSeekTargetMs = targetMs
+                                                pendingSeekSetAtWallMs = android.os.SystemClock.uptimeMillis()
+                                                player.seekTo(targetMs)
+                                                positionMs = targetMs
+                                            }
                                         )
                                     }
                                     .pointerInput(maxDur) {
@@ -484,6 +594,7 @@ fun VideoPlayer(
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(PixieeColors.PillDark)
+                                        .clickable { framesExpanded = false }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(
